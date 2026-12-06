@@ -1,0 +1,802 @@
+"use client";
+
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { signOut } from "next-auth/react";
+import {
+  cacheCategories,
+  cacheTransactions,
+  flushWorkspaceQueue,
+  getCachedCategories,
+  getCachedTransactions,
+  saveOfflineInstallments,
+  saveOfflineTransaction,
+  saveOfflineUpdate,
+} from "@/infrastructure/offline/sync-queue";
+import { localDb, LocalTransaction } from "@/infrastructure/offline/local-db";
+
+type Workspace = { _id: string; name: string };
+type Category = { _id: string; name: string; type: "income" | "expense" | "investment" };
+type Transaction = {
+  _id: string;
+  description: string;
+  amount: number;
+  type: "income" | "expense" | "investment";
+  categoryId?: string;
+  workspaceId: string;
+  status: "paid" | "pending" | "cancelled";
+  transactionDate: string;
+  dueDate?: string;
+  paidAt?: string;
+  version: number;
+  installmentNumber?: number;
+  recurringNumber?: number;
+};
+type Balance = {
+  currentBalance: number;
+  predictedBalance: number;
+  paidIncome: number;
+  paidExpense: number;
+  paidInvestment: number;
+  balanceVersion: number;
+};
+
+const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
+function formatDate(value?: string) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat("pt-BR", { timeZone: "UTC" }).format(new Date(value));
+}
+
+function dateInputValue(value?: string) {
+  if (!value) return "";
+  return value.slice(0, 10);
+}
+
+function summarizeCachedTransactions(transactions: Transaction[], month: string): Balance {
+  const paid = transactions.filter((item) => item.status === "paid");
+  const currentBalance = paid.reduce((sum, item) => sum + (item.type === "income" ? item.amount : -item.amount), 0);
+  const period = transactions.filter((item) => {
+    if (item.status === "cancelled") return false;
+    const date = item.status === "paid" && item.paidAt ? item.paidAt : item.dueDate ?? item.transactionDate;
+    return date.slice(0, 7) === month;
+  });
+  const amountFor = (items: Transaction[], type: Transaction["type"]) => items
+    .filter((item) => item.type === type)
+    .reduce((sum, item) => sum + item.amount, 0);
+  const paidPeriod = period.filter((item) => item.status === "paid");
+  const paidIncome = amountFor(paidPeriod, "income");
+  const paidExpense = amountFor(paidPeriod, "expense");
+  const paidInvestment = amountFor(paidPeriod, "investment");
+  return {
+    currentBalance,
+    predictedBalance: currentBalance + amountFor(period, "income") - amountFor(period, "expense") - amountFor(period, "investment") - paidIncome + paidExpense + paidInvestment,
+    paidIncome,
+    paidExpense,
+    paidInvestment,
+    balanceVersion: 0,
+  };
+}
+
+async function responseJson(response: Response) {
+  return response.json().catch(() => ({})) as Promise<Record<string, unknown>>;
+}
+
+export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [workspaceId, setWorkspaceId] = useState("");
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [balance, setBalance] = useState<Balance | null>(null);
+  const [offlineMode, setOfflineMode] = useState(false);
+  const [transactionType, setTransactionType] = useState<"income" | "expense" | "investment">("expense");
+  const [recurringType, setRecurringType] = useState<"income" | "expense" | "investment">("expense");
+  const [editType, setEditType] = useState<Transaction["type"]>("expense");
+  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const [month, setMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const initialMonth = useRef(month);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [installmentSaving, setInstallmentSaving] = useState(false);
+  const [recurringSaving, setRecurringSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  const loadFinance = useCallback(async (id: string, selectedMonth: string) => {
+    try {
+      const [transactionResponse, balanceResponse, categoryResponse] = await Promise.all([
+        fetch(`/api/transactions?workspaceId=${encodeURIComponent(id)}`),
+        fetch(`/api/balances?workspaceId=${encodeURIComponent(id)}&year=${selectedMonth.slice(0, 4)}&month=${Number(selectedMonth.slice(5, 7))}`),
+        fetch(`/api/categories?workspaceId=${encodeURIComponent(id)}`),
+      ]);
+      const transactionData = await responseJson(transactionResponse);
+      const balanceData = await responseJson(balanceResponse);
+      const categoryData = await responseJson(categoryResponse);
+      if (!transactionResponse.ok) throw new Error(typeof transactionData.error === "string" ? transactionData.error : "Erro ao carregar lançamentos");
+      if (!balanceResponse.ok) throw new Error(typeof balanceData.error === "string" ? balanceData.error : "Erro ao carregar saldo");
+      if (!categoryResponse.ok) throw new Error(typeof categoryData.error === "string" ? categoryData.error : "Erro ao carregar categorias");
+      const loadedTransactions = transactionData as unknown as Array<Transaction & { _id: string; updatedAt?: string }>;
+      const loadedCategories = categoryData as unknown as Array<Category>;
+      await cacheTransactions(loadedTransactions.map((item) => ({
+        id: item._id,
+        workspaceId: id,
+        description: item.description,
+        amount: item.amount,
+        type: item.type,
+        categoryId: item.categoryId,
+        status: item.status,
+        transactionDate: item.transactionDate,
+        dueDate: item.dueDate,
+        paidAt: item.paidAt,
+        version: item.version,
+        updatedAt: item.updatedAt ?? new Date().toISOString(),
+      })));
+      await cacheCategories(loadedCategories.map((item) => ({ id: item._id, workspaceId: id, name: item.name, type: item.type })));
+      setTransactions(loadedTransactions);
+      setBalance(balanceData as unknown as Balance);
+      setCategories(loadedCategories);
+      setOfflineMode(false);
+    } catch (cause) {
+      if (!(cause instanceof TypeError)) throw cause;
+      const cached = await getCachedTransactions(id);
+      if (cached.length === 0) throw cause;
+      const localTransactions = cached.map((item) => ({
+        ...item,
+        _id: item.id,
+      }));
+      setTransactions(localTransactions);
+      setCategories((await getCachedCategories(id)).map((item) => ({ _id: item.id, name: item.name, type: item.type })));
+      setBalance(summarizeCachedTransactions(localTransactions, selectedMonth));
+      setOfflineMode(true);
+      setError("Offline: exibindo dados salvos. Ajustes manuais de saldo não estão disponíveis sem conexão.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetch("/api/workspaces")
+      .then(async (response) => {
+        const data = await responseJson(response);
+        if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível carregar os workspaces");
+        const items = data as unknown as Workspace[];
+        setWorkspaces(items);
+        const stored = window.localStorage.getItem("active-workspace");
+        const activeId = items.some((workspace) => workspace._id === stored) ? stored! : items[0]?._id ?? "";
+        setWorkspaceId(activeId);
+        if (activeId) window.localStorage.setItem("active-workspace", activeId);
+        if (activeId) {
+          try {
+            const syncResult = await flushWorkspaceQueue(activeId);
+            if (syncResult.conflicts > 0) {
+              const cached = await getCachedTransactions(activeId);
+              setTransactions(cached.map((item) => ({ ...item, _id: item.id })));
+              setCategories((await getCachedCategories(activeId)).map((item) => ({ _id: item.id, name: item.name, type: item.type })));
+              setBalance(summarizeCachedTransactions(cached.map((item) => ({ ...item, _id: item.id })), initialMonth.current));
+              setOfflineMode(true);
+              setError(`${syncResult.conflicts} alteração(ões) precisam de resolução de conflito. Seus dados locais foram preservados.`);
+            } else {
+              await loadFinance(activeId, initialMonth.current);
+              if (syncResult.synced > 0) await loadFinance(activeId, initialMonth.current);
+            }
+          } catch {
+            setMessage("Há alterações locais aguardando sincronização.");
+            try {
+              await loadFinance(activeId, initialMonth.current);
+            } catch {
+              setError("Sem conexão e sem dados financeiros salvos neste dispositivo.");
+            }
+          }
+        } else {
+          setTransactions([]);
+          setBalance(null);
+        }
+      })
+      .catch(async (cause: unknown) => {
+        if (cause instanceof TypeError) {
+          const stored = window.localStorage.getItem("active-workspace");
+          if (stored) {
+            setWorkspaceId(stored);
+            setWorkspaces([{ _id: stored, name: "Workspace offline" }]);
+            try {
+              await loadFinance(stored, initialMonth.current);
+              return;
+            } catch {
+              setError("Sem conexão e sem dados financeiros salvos neste dispositivo.");
+              return;
+            }
+          }
+        }
+        setError(cause instanceof Error ? cause.message : "Erro ao carregar workspaces");
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, [loadFinance]);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    const disconnected = () => {
+      setOfflineMode(true);
+      setMessage("Conexão perdida. Novas movimentações serão guardadas neste dispositivo.");
+    };
+    const synchronize = () => {
+      void flushWorkspaceQueue(workspaceId)
+        .then(async (result) => {
+          if (result.conflicts > 0) {
+            setError(`${result.conflicts} alteração(ões) precisam de resolução de conflito. Seus dados locais foram preservados.`);
+            return;
+          }
+          await loadFinance(workspaceId, month);
+          setOfflineMode(false);
+          if (result.synced > 0) {
+            setMessage(`${result.synced} alteração(ões) sincronizada(s).`);
+          }
+        })
+        .catch(() => setMessage("Há alterações locais aguardando sincronização."));
+    };
+    window.addEventListener("offline", disconnected);
+    window.addEventListener("online", synchronize);
+    return () => {
+      window.removeEventListener("offline", disconnected);
+      window.removeEventListener("online", synchronize);
+    };
+  }, [loadFinance, month, workspaceId]);
+
+  const monthTransactions = useMemo(() => {
+    return transactions.filter((item) => {
+      if (item.status === "cancelled") return false;
+      const date = item.status === "paid" && item.paidAt ? item.paidAt : item.dueDate ?? item.transactionDate;
+      return date.slice(0, 7) === month;
+    });
+  }, [month, transactions]);
+
+  const recentTransactions = useMemo(
+    () => [...monthTransactions].sort((a, b) => (b.dueDate ?? b.transactionDate).localeCompare(a.dueDate ?? a.transactionDate)),
+    [monthTransactions],
+  );
+
+  async function createTransaction(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    setSaving(true);
+    setError("");
+    setMessage("");
+    const id = crypto.randomUUID();
+    const operationId = crypto.randomUUID();
+    const transactionDate = new Date(`${String(values.get("date"))}T12:00:00.000Z`).toISOString();
+    const description = String(values.get("description") ?? "");
+    const amount = Math.round(Number(values.get("amount")) * 100);
+    const type = String(values.get("type")) as Transaction["type"];
+    const categoryId = String(values.get("categoryId") ?? "") || undefined;
+    const status = String(values.get("status")) as Transaction["status"];
+    const paidAt = status === "paid" ? new Date().toISOString() : undefined;
+    const localTransaction: LocalTransaction = {
+      id,
+      workspaceId,
+      description,
+      amount,
+      type,
+      categoryId,
+      status,
+      transactionDate,
+      dueDate: transactionDate,
+      paidAt,
+      version: 1,
+      updatedAt: new Date().toISOString(),
+    };
+
+    async function queueLocally() {
+      await saveOfflineTransaction(localTransaction, operationId);
+      setTransactions((current) => [...current, { ...localTransaction, _id: id }]);
+      setOfflineMode(true);
+      setMessage("Salvo neste dispositivo. Será sincronizado quando a conexão voltar.");
+      form.reset();
+    }
+
+    try {
+      if (!navigator.onLine) {
+        await queueLocally();
+        return;
+      }
+      let response: Response;
+      try {
+        response = await fetch("/api/transactions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id,
+            operationId,
+          workspaceId,
+            description,
+            amount,
+            type,
+            categoryId,
+            transactionDate,
+            dueDate: transactionDate,
+            paidAt,
+            status,
+          }),
+        });
+      } catch (cause) {
+        if (cause instanceof TypeError) {
+          await queueLocally();
+          return;
+        }
+        throw cause;
+      }
+      const data = await responseJson(response);
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível salvar o lançamento");
+      form.reset();
+      setMessage("Lançamento salvo.");
+      await loadFinance(workspaceId, month);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Erro ao salvar o lançamento");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function markAsPaid(item: Transaction) {
+    setError("");
+    setMessage("");
+    const paidAt = new Date().toISOString();
+    try {
+      if (!navigator.onLine) {
+        const existing = (await getCachedTransactions(workspaceId)).find((transaction) => transaction.id === item._id);
+        if (!existing) throw new Error("Este lançamento não está salvo localmente para edição offline.");
+        await saveOfflineUpdate(existing, item.version, { status: "paid", paidAt });
+        setTransactions((current) => current.map((transaction) => transaction._id === item._id ? { ...transaction, status: "paid", paidAt } : transaction));
+        setBalance(summarizeCachedTransactions((await getCachedTransactions(workspaceId)).map((transaction) => ({ ...transaction, _id: transaction.id })), month));
+        setOfflineMode(true);
+        setMessage("Pagamento salvo neste dispositivo e aguardando sincronização.");
+        return;
+      }
+      const response = await fetch(`/api/transactions/${encodeURIComponent(item._id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId,
+          baseVersion: item.version,
+          status: "paid",
+          paidAt,
+        }),
+      });
+      const data = await responseJson(response);
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível atualizar o lançamento");
+      setMessage("Lançamento marcado como pago.");
+      await loadFinance(workspaceId, month);
+    } catch (cause) {
+      if (cause instanceof TypeError) {
+        try {
+          const existing = (await getCachedTransactions(workspaceId)).find((transaction) => transaction.id === item._id);
+          if (!existing) throw new Error("Este lançamento não está salvo localmente para edição offline.");
+          await saveOfflineUpdate(existing, item.version, { status: "paid", paidAt });
+          setTransactions((current) => current.map((transaction) => transaction._id === item._id ? { ...transaction, status: "paid", paidAt } : transaction));
+          setBalance(summarizeCachedTransactions((await getCachedTransactions(workspaceId)).map((transaction) => ({ ...transaction, _id: transaction.id })), month));
+          setOfflineMode(true);
+          setMessage("Pagamento salvo neste dispositivo e aguardando sincronização.");
+          return;
+        } catch (offlineError) {
+          setError(offlineError instanceof Error ? offlineError.message : "Não foi possível salvar o pagamento offline");
+          return;
+        }
+      }
+      setError(cause instanceof Error ? cause.message : "Erro ao atualizar o lançamento");
+    }
+  }
+
+  async function updateTransaction(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editingTransaction) return;
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    setSaving(true);
+    setError("");
+    setMessage("");
+    const patch = {
+      description: String(values.get("description") ?? "").trim(),
+      amount: Math.round(Number(values.get("amount")) * 100),
+      type: String(values.get("type")) as Transaction["type"],
+      categoryId: String(values.get("categoryId") ?? "") || null,
+      transactionDate: new Date(`${String(values.get("date"))}T12:00:00.000Z`).toISOString(),
+      dueDate: new Date(`${String(values.get("date"))}T12:00:00.000Z`).toISOString(),
+      status: String(values.get("status")) as Transaction["status"],
+      ...(values.get("status") === "paid" && editingTransaction.status !== "paid" ? { paidAt: new Date().toISOString() } : {}),
+    };
+
+    try {
+      if (!navigator.onLine) {
+        const existing = (await getCachedTransactions(workspaceId)).find((transaction) => transaction.id === editingTransaction._id);
+        if (!existing) throw new Error("Este lançamento não está salvo localmente para edição offline.");
+        await saveOfflineUpdate(existing, editingTransaction.version, patch);
+        setTransactions((current) => current.map((transaction) => transaction._id === editingTransaction._id ? { ...transaction, ...patch, categoryId: patch.categoryId ?? undefined } : transaction));
+        setBalance(summarizeCachedTransactions((await getCachedTransactions(workspaceId)).map((transaction) => ({ ...transaction, _id: transaction.id })), month));
+        setOfflineMode(true);
+        setMessage("Alteração salva neste dispositivo e aguardando sincronização.");
+      } else {
+        const response = await fetch(`/api/transactions/${encodeURIComponent(editingTransaction._id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspaceId, baseVersion: editingTransaction.version, ...patch }),
+        });
+        const data = await responseJson(response);
+        if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível editar o lançamento");
+        setMessage("Lançamento atualizado.");
+        await loadFinance(workspaceId, month);
+      }
+      setEditingTransaction(null);
+    } catch (cause) {
+      if (cause instanceof TypeError) {
+        try {
+          const existing = (await getCachedTransactions(workspaceId)).find((transaction) => transaction.id === editingTransaction._id);
+          if (!existing) throw new Error("Este lançamento não está salvo localmente para edição offline.");
+          await saveOfflineUpdate(existing, editingTransaction.version, patch);
+          setTransactions((current) => current.map((transaction) => transaction._id === editingTransaction._id ? { ...transaction, ...patch, categoryId: patch.categoryId ?? undefined } : transaction));
+          setBalance(summarizeCachedTransactions((await getCachedTransactions(workspaceId)).map((transaction) => ({ ...transaction, _id: transaction.id })), month));
+          setOfflineMode(true);
+          setMessage("Alteração salva neste dispositivo e aguardando sincronização.");
+          setEditingTransaction(null);
+        } catch (offlineError) {
+          setError(offlineError instanceof Error ? offlineError.message : "Não foi possível salvar a alteração offline");
+        }
+      } else {
+        setError(cause instanceof Error ? cause.message : "Erro ao editar o lançamento");
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function createInstallments(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    setInstallmentSaving(true);
+    setError("");
+    setMessage("");
+    const groupId = crypto.randomUUID();
+    const operationId = crypto.randomUUID();
+    const input = {
+      workspaceId,
+      description: String(values.get("description") ?? ""),
+      totalAmount: Math.round(Number(values.get("totalAmount")) * 100),
+      totalInstallments: Number(values.get("totalInstallments")),
+      purchaseDate: new Date(`${String(values.get("purchaseDate"))}T12:00:00.000Z`).toISOString(),
+      firstDueDate: new Date(`${String(values.get("firstDueDate"))}T12:00:00.000Z`).toISOString(),
+      categoryId: String(values.get("categoryId") ?? "") || undefined,
+    };
+
+    async function queueLocally() {
+      const saved = await saveOfflineInstallments(input, groupId, operationId);
+      setTransactions((current) => [...current, ...saved.transactions.map((transaction) => ({ ...transaction, _id: transaction.id }))]);
+      setBalance(summarizeCachedTransactions((await getCachedTransactions(workspaceId)).map((transaction) => ({ ...transaction, _id: transaction.id })), month));
+      setOfflineMode(true);
+      setMessage(`${saved.transactions.length} parcelas salvas neste dispositivo e aguardando sincronização.`);
+      form.reset();
+    }
+
+    try {
+      if (!navigator.onLine) {
+        await queueLocally();
+        return;
+      }
+      let response: Response;
+      try {
+        response = await fetch("/api/installments", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...input, id: groupId, operationId }),
+        });
+      } catch (cause) {
+        if (cause instanceof TypeError) {
+          await queueLocally();
+          return;
+        }
+        throw cause;
+      }
+      const data = await responseJson(response);
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível gerar as parcelas");
+      form.reset();
+      setMessage(`${String(data.installmentsCreated)} parcelas criadas.`);
+      await loadFinance(workspaceId, month);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Erro ao criar parcelamento");
+    } finally {
+      setInstallmentSaving(false);
+    }
+  }
+
+  async function createRecurring(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    setRecurringSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const response = await fetch("/api/recurring", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId,
+          description: String(values.get("description") ?? ""),
+          amount: Math.round(Number(values.get("amount")) * 100),
+          type: values.get("type"),
+          categoryId: String(values.get("categoryId") ?? "") || undefined,
+          frequency: values.get("frequency"),
+          startDate: new Date(`${String(values.get("startDate"))}T12:00:00.000Z`).toISOString(),
+          occurrenceCount: Number(values.get("occurrenceCount")),
+        }),
+      });
+      const data = await responseJson(response);
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível criar o lançamento recorrente");
+      form.reset();
+      setRecurringType("expense");
+      setMessage(`${String(data.transactionsCreated)} lançamentos recorrentes criados.`);
+      await loadFinance(workspaceId, month);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Erro ao criar recorrência");
+    } finally {
+      setRecurringSaving(false);
+    }
+  }
+
+  async function saveBalanceAdjustment(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = new FormData(form);
+    setSaving(true);
+    setError("");
+    setMessage("");
+    try {
+      const response = await fetch("/api/balances/adjustments", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId,
+          year: Number(month.slice(0, 4)),
+          month: Number(month.slice(5, 7)),
+          amount: Math.round(Number(values.get("amount")) * 100),
+          baseVersion: balance?.balanceVersion ?? 0,
+        }),
+      });
+      const data = await responseJson(response);
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível ajustar o saldo");
+      await loadFinance(workspaceId, month);
+      form.reset();
+      setMessage("Ajuste de saldo registrado.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Erro ao ajustar o saldo");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function changeMonth(offset: number) {
+    const date = new Date(`${month}-01T12:00:00`);
+    date.setMonth(date.getMonth() + offset);
+    const nextMonth = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
+    setLoading(true);
+    setError("");
+    setMonth(nextMonth);
+    if (workspaceId) void loadFinance(workspaceId, nextMonth)
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Erro ao carregar dados financeiros"))
+      .finally(() => setLoading(false));
+  }
+
+  function selectMonth(nextMonth: string) {
+    setMonth(nextMonth);
+    setLoading(true);
+    setError("");
+    if (workspaceId) void loadFinance(workspaceId, nextMonth)
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Erro ao carregar dados financeiros"))
+      .finally(() => setLoading(false));
+  }
+
+  function selectWorkspace(nextWorkspaceId: string) {
+    setWorkspaceId(nextWorkspaceId);
+    window.localStorage.setItem("active-workspace", nextWorkspaceId);
+    setLoading(true);
+    setError("");
+    void loadFinance(nextWorkspaceId, month)
+      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : "Erro ao carregar dados financeiros"))
+      .finally(() => setLoading(false));
+  }
+
+  async function leaveAccount() {
+    try {
+      await localDb.delete();
+      await signOut({ redirectTo: "/login" });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Não foi possível limpar os dados locais");
+    }
+  }
+
+  const monthLabel = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(`${month}-01T12:00:00`));
+
+  return (
+    <main className="min-h-screen bg-slate-950 text-white">
+      <nav className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 px-6 py-4">
+        <a href="/dashboard" className="font-semibold">Financeira Compartilhada</a>
+        <div className="flex items-center gap-3">
+          {workspaces.length > 0 && (
+            <select aria-label="Workspace ativo" value={workspaceId} onChange={(event) => selectWorkspace(event.target.value)} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm">
+              {workspaces.map((workspace) => <option key={workspace._id} value={workspace._id}>{workspace.name}</option>)}
+            </select>
+          )}
+          <a href="/workspaces" className="text-sm text-slate-400 hover:text-white">Workspaces</a>
+          <a href="/categories" className="text-sm text-slate-400 hover:text-white">Categorias</a>
+          <a href="/budgets" className="text-sm text-slate-400 hover:text-white">Orçamentos</a>
+          <a href="/transactions" className="text-sm text-emerald-400 hover:text-emerald-300">Lançamentos</a>
+          <span className={`rounded-full px-2.5 py-1 text-xs ${offlineMode ? "bg-amber-400/10 text-amber-300" : "bg-emerald-400/10 text-emerald-300"}`}>{offlineMode ? "Offline · Local" : "Sincronizado"}</span>
+          <button type="button" onClick={() => void leaveAccount()} className="text-sm text-slate-400 hover:text-white">Sair</button>
+        </div>
+      </nav>
+
+      <div className="mx-auto max-w-6xl px-6 py-8">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-sm capitalize text-emerald-400">{monthLabel}</p>
+            <h1 className="mt-1 text-3xl font-bold">{view === "dashboard" ? "Resumo financeiro" : "Lançamentos"}</h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(-1)} className="rounded-lg border border-white/10 px-3 py-2 hover:bg-white/5">←</button>
+            <input aria-label="Selecionar mês" type="month" value={month} onChange={(event) => selectMonth(event.target.value)} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white" />
+            <button type="button" aria-label="Próximo mês" onClick={() => changeMonth(1)} className="rounded-lg border border-white/10 px-3 py-2 hover:bg-white/5">→</button>
+          </div>
+        </div>
+
+        {error && <p role="alert" className="mt-5 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">{error}</p>}
+        {message && <p role="status" className="mt-5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300">{message}</p>}
+
+        {!loading && workspaces.length === 0 ? (
+          <section className="mt-8 rounded-2xl border border-white/10 bg-white/5 p-7">
+            <h2 className="text-xl font-semibold">Comece criando um workspace</h2>
+            <p className="mt-2 text-sm text-slate-400">Workspaces guardam os dados compartilhados da sua casa, equipe ou projeto.</p>
+            <a href="/workspaces" className="mt-5 inline-block rounded-lg bg-emerald-500 px-4 py-2 font-semibold text-emerald-950">Criar workspace</a>
+          </section>
+        ) : (
+          <>
+            <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                ["Saldo atual", balance?.currentBalance ?? 0],
+                ["Saldo previsto", balance?.predictedBalance ?? 0],
+                ["Receitas pagas", balance?.paidIncome ?? 0],
+                ["Despesas pagas", (balance?.paidExpense ?? 0) + (balance?.paidInvestment ?? 0)],
+              ].map(([label, amount]) => (
+                <section key={String(label)} className="rounded-2xl border border-white/10 bg-white/5 p-5">
+                  <p className="text-sm text-slate-400">{label}</p>
+                  <p className="mt-3 text-2xl font-semibold">{currency.format(Number(amount) / 100)}</p>
+                </section>
+              ))}
+            </div>
+
+            {view === "dashboard" && (
+              <form onSubmit={saveBalanceAdjustment} className="mt-5 flex flex-wrap items-end gap-3 rounded-2xl border border-white/10 bg-white/5 p-5">
+                <label className="grid gap-2 text-sm text-slate-300">Ajuste manual de saldo do mês (R$)
+                  <input name="amount" required type="number" step="0.01" placeholder="Ex.: 250,00 ou -50,00" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-white" />
+                </label>
+                <button disabled={saving || offlineMode} className="rounded-lg border border-white/10 px-4 py-2.5 text-sm font-medium hover:bg-white/10 disabled:opacity-60">{saving ? "Salvando..." : "Registrar ajuste"}</button>
+                <p className="max-w-md text-xs text-slate-500">Apenas administradores podem registrar ajustes. O valor fica separado das receitas e despesas{offlineMode ? " e exige conexão." : "."}</p>
+              </form>
+            )}
+
+            {view === "transactions" && (
+              <>
+                <section className="mt-7 rounded-2xl border border-white/10 bg-white/5 p-6">
+                  <h2 className="text-lg font-semibold">Adicionar lançamento</h2>
+                  <form onSubmit={createTransaction} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                    <input name="description" required minLength={2} placeholder="Descrição" aria-label="Descrição" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <input name="amount" required type="number" min="0.01" step="0.01" placeholder="Valor (R$)" aria-label="Valor em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <select name="type" aria-label="Tipo" value={transactionType} onChange={(event) => setTransactionType(event.target.value as "income" | "expense" | "investment")} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
+                    </select>
+                    <select name="categoryId" aria-label="Categoria" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="">Sem categoria</option>
+                      {categories.filter((category) => category.type === transactionType).map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
+                    </select>
+                    <input name="date" required type="date" defaultValue={`${month}-01`} aria-label="Data de vencimento" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <select name="status" aria-label="Status" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="pending">Pendente</option><option value="paid">Pago</option>
+                    </select>
+                    <button disabled={saving} className="rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-emerald-950 disabled:opacity-60 sm:col-span-2 lg:col-span-5">{saving ? "Salvando..." : "Salvar lançamento"}</button>
+                  </form>
+                </section>
+
+                <section className="mt-5 rounded-2xl border border-white/10 bg-white/5 p-6">
+                  <h2 className="text-lg font-semibold">Criar compra parcelada</h2>
+                  <form onSubmit={createInstallments} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <input name="description" required minLength={2} placeholder="Descrição da compra" aria-label="Descrição da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <input name="totalAmount" required type="number" min="0.01" step="0.01" placeholder="Valor total (R$)" aria-label="Valor total em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <input name="totalInstallments" required type="number" min="2" max="120" step="1" placeholder="Número de parcelas" aria-label="Número de parcelas" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <input name="purchaseDate" required type="date" aria-label="Data da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <select name="categoryId" aria-label="Categoria" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="">Sem categoria</option>
+                      {categories.filter((category) => category.type === "expense").map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
+                    </select>
+                    <label className="grid gap-1 text-xs text-slate-400 sm:col-span-2">Vencimento da primeira parcela<input name="firstDueDate" required type="date" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
+                    <button disabled={installmentSaving} className="rounded-lg border border-emerald-500/40 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-60 lg:col-span-2">{installmentSaving ? "Gerando parcelas..." : "Gerar parcelas"}</button>
+                  </form>
+                </section>
+
+                <section className="mt-5 rounded-2xl border border-white/10 bg-white/5 p-6">
+                  <h2 className="text-lg font-semibold">Criar lançamento recorrente</h2>
+                  <p className="mt-1 text-sm text-slate-400">Gera lançamentos individuais em datas futuras. Cada ocorrência pode ser editada separadamente.</p>
+                  <form onSubmit={createRecurring} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <input name="description" required minLength={2} placeholder="Descrição" aria-label="Descrição recorrente" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <input name="amount" required type="number" min="0.01" step="0.01" placeholder="Valor por ocorrência (R$)" aria-label="Valor por ocorrência" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <select name="type" value={recurringType} onChange={(event) => setRecurringType(event.target.value as typeof recurringType)} aria-label="Tipo da recorrência" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
+                    </select>
+                    <select name="frequency" aria-label="Frequência" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="monthly">Mensal</option><option value="weekly">Semanal</option><option value="yearly">Anual</option>
+                    </select>
+                    <select name="categoryId" aria-label="Categoria da recorrência" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="">Sem categoria</option>
+                      {categories.filter((category) => category.type === recurringType).map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
+                    </select>
+                    <label className="grid gap-1 text-xs text-slate-400">Primeiro lançamento<input name="startDate" required type="date" defaultValue={`${month}-01`} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
+                    <label className="grid gap-1 text-xs text-slate-400">Quantidade de ocorrências<input name="occurrenceCount" required type="number" min="2" max="120" defaultValue="12" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
+                    <button disabled={recurringSaving} className="rounded-lg border border-emerald-500/40 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-60">{recurringSaving ? "Criando..." : "Criar recorrência"}</button>
+                  </form>
+                </section>
+              </>
+            )}
+
+            {editingTransaction && view === "transactions" && (
+              <section className="mt-6 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-6">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-lg font-semibold">Editar lançamento</h2>
+                  <button type="button" onClick={() => setEditingTransaction(null)} className="text-sm text-slate-400 hover:text-white">Cancelar</button>
+                </div>
+                <form key={editingTransaction._id} onSubmit={updateTransaction} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <input name="description" required minLength={2} defaultValue={editingTransaction.description.replace(/ \(\d+\/\d+\)$/, "")} aria-label="Descrição" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                  <input name="amount" required type="number" min="0.01" step="0.01" defaultValue={(editingTransaction.amount / 100).toFixed(2)} aria-label="Valor em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                  <select name="type" value={editType} onChange={(event) => setEditType(event.target.value as Transaction["type"])} aria-label="Tipo" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                    <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
+                  </select>
+                  <select name="categoryId" defaultValue={editingTransaction.categoryId ?? ""} aria-label="Categoria" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                    <option value="">Sem categoria</option>{categories.filter((category) => category.type === editType).map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
+                  </select>
+                  <input name="date" type="date" required defaultValue={dateInputValue(editingTransaction.dueDate ?? editingTransaction.transactionDate)} aria-label="Data de vencimento" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                  <select name="status" defaultValue={editingTransaction.status} aria-label="Status" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                    <option value="pending">Pendente</option><option value="paid">Pago</option><option value="cancelled">Cancelado</option>
+                  </select>
+                  <button disabled={saving} className="rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-emerald-950 disabled:opacity-60 lg:col-span-2">{saving ? "Salvando..." : "Salvar alterações"}</button>
+                </form>
+              </section>
+            )}
+
+            <section className="mt-7 overflow-hidden rounded-2xl border border-white/10 bg-white/5">
+              <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+                <h2 className="font-semibold">{view === "dashboard" ? "Movimentações do mês" : `Lançamentos de ${monthLabel}`}</h2>
+                {view === "dashboard" && <a href="/transactions" className="text-sm text-emerald-400">Ver lançamentos</a>}
+              </div>
+              {loading ? <p className="px-5 py-8 text-sm text-slate-400">Carregando...</p> : recentTransactions.length === 0 ? (
+                <p className="px-5 py-8 text-sm text-slate-400">Nenhum lançamento neste mês.</p>
+              ) : (
+                <div className="divide-y divide-white/10">
+                  {(view === "dashboard" ? recentTransactions.slice(0, 6) : recentTransactions).map((item) => (
+                    <div key={item._id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                      <div>
+                        <p className="font-medium">{item.description}</p>
+                        <p className="mt-1 text-xs capitalize text-slate-400">{item.type === "income" ? "Receita" : item.type === "investment" ? "Investimento" : "Despesa"}{item.installmentNumber ? ` · Parcela ${item.installmentNumber}` : ""}{item.recurringNumber ? ` · Recorrência ${item.recurringNumber}` : ""} · {formatDate(item.dueDate ?? item.transactionDate)} · {item.status === "paid" ? "Pago" : item.status === "cancelled" ? "Cancelado" : "Pendente"}</p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <p className={`font-semibold ${item.type === "income" ? "text-emerald-400" : "text-white"}`}>{item.type === "income" ? "+" : "−"}{currency.format(item.amount / 100)}</p>
+                        {view === "transactions" && item.status !== "cancelled" && <button type="button" onClick={() => { setEditingTransaction(item); setEditType(item.type); }} className="rounded-md border border-white/10 px-2.5 py-1.5 text-xs hover:bg-white/10">Editar</button>}
+                        {item.status === "pending" && <button type="button" onClick={() => void markAsPaid(item)} className="rounded-md border border-white/10 px-2.5 py-1.5 text-xs hover:bg-white/10">Marcar pago</button>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+    </main>
+  );
+}

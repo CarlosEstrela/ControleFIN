@@ -1,36 +1,43 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Financeira Compartilhada
 
-## Getting Started
+Aplicação Next.js para controle financeiro compartilhado.
 
-First, run the development server:
+## Funcionalidades implementadas
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+- Cadastro e login com e-mail e senha.
+- Criação e seleção de workspaces financeiros.
+- Categorias por workspace e tipo de movimentação.
+- Cadastro e listagem de receitas, despesas e investimentos.
+- Edição de lançamentos, com controle de versão e suporte a alterações offline sincronizadas.
+- Criação de recorrências semanais, mensais ou anuais com número definido de ocorrências (2 a 120); cada lançamento pode ser editado individualmente.
+- Marcação individual de lançamentos pendentes como pagos.
+- Cálculo de saldo atual e saldo previsto em centavos.
+- Compras parceladas com geração automática das parcelas e rateio do restante de centavos.
+- Orçamentos mensais por categoria e comparação com despesas realizadas.
+- Convites de workspace com validade de sete dias, gestão de membros e perfis Admin/Editor/Visualizador.
+- Ajuste manual de saldo com controle de versão e registro de auditoria.
+- Service Worker para cache do shell, cache de transações/categorias no IndexedDB e fila persistente de lançamentos, pagamentos e parcelamentos offline.
+- Push de operações com idempotência e detecção de conflito por versão.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Ainda não estão implementados: sincronização Pull incremental para refletir alterações de outros dispositivos, interface para resolver conflitos, edição/cancelamento de parcelamentos, criação de recorrências offline, cartões/faturas e relatórios gráficos.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Desenvolvimento
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. Copie `.env.example` para `.env.local`.
+2. Configure `MONGODB_URI`.
+3. Defina `AUTH_SECRET` com um valor aleatório longo.
+4. Execute `npm install`.
+5. Execute `npm run dev`.
 
-## Learn More
+## Scripts
 
-To learn more about Next.js, take a look at the following resources:
+- `npm run dev` inicia o servidor local.
+- `npm run lint` executa ESLint.
+- `npm run build` gera a build de produção.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Estrutura principal
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- `src/app/api` contém os Route Handlers.
+- `src/models` contém os schemas Mongoose.
+- `src/lib/rbac.ts` centraliza autorização por workspace.
+- `src/infrastructure/offline/local-db.ts` contém a persistência Dexie e a fila de sincronização.

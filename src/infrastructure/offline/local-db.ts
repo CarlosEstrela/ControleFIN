@@ -1,0 +1,49 @@
+import Dexie, { Table } from "dexie";
+
+export interface LocalTransaction {
+  id: string;
+  workspaceId: string;
+  description: string;
+  amount: number;
+  type: "income" | "expense" | "investment";
+  categoryId?: string;
+  status: "paid" | "pending" | "cancelled";
+  transactionDate: string;
+  dueDate?: string;
+  paidAt?: string;
+  version: number;
+  updatedAt: string;
+}
+
+export interface LocalCategory {
+  id: string;
+  workspaceId: string;
+  name: string;
+  type: "income" | "expense" | "investment";
+}
+
+export interface SyncQueueItem {
+  id: string;
+  workspaceId: string;
+  entity: string;
+  entityId: string;
+  operation: "create" | "update" | "delete";
+  baseVersion?: number | null;
+  payload: Record<string, unknown>;
+  createdAt: string;
+  status: "pending" | "syncing" | "synced" | "error";
+  retryCount: number;
+}
+
+export class FinanceDatabase extends Dexie {
+  transactions!: Table<LocalTransaction, string>;
+  categories!: Table<LocalCategory, string>;
+  syncQueue!: Table<SyncQueueItem, string>;
+  constructor() {
+    super("shared-finance");
+    this.version(1).stores({ transactions: "id, workspaceId, transactionDate, status", syncQueue: "id, workspaceId, status, createdAt" });
+    this.version(2).stores({ transactions: "id, workspaceId, transactionDate, status", categories: "id, workspaceId, type", syncQueue: "id, workspaceId, status, createdAt" });
+  }
+}
+
+export const localDb = new FinanceDatabase();
