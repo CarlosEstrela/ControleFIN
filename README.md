@@ -34,8 +34,10 @@ Para testar em um celular na mesma rede, acesse o endereço LAN do computador (p
 ## Scripts
 
 - `npm run dev` inicia o servidor local.
+- `npm run dev:webpack` inicia o servidor local com Webpack (útil em Termux quando Turbopack não está disponível).
 - `npm run lint` executa ESLint.
 - `npm run build` gera a build de produção.
+- `npm run build:webpack` gera a build de produção com Webpack; a integração PostCSS do Tailwind gera o CSS também nesse bundler.
 
 ## Estrutura principal
 
