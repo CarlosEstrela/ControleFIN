@@ -129,13 +129,13 @@ export function BudgetManager() {
   const monthLabel = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(`${month}-01T12:00:00`));
 
   return (
-    <main className="min-h-screen bg-slate-950 px-6 py-10 text-white">
-      <div className="mx-auto max-w-4xl">
+    <main className="min-h-screen w-full min-w-0 bg-slate-950 px-4 py-8 text-white sm:px-6 sm:py-10">
+      <div className="mx-auto w-full min-w-0 max-w-4xl">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div><a href="/dashboard" className="text-sm text-emerald-400">← Dashboard</a><h1 className="mt-4 text-3xl font-bold">Orçamentos</h1></div>
-          <div className="flex gap-2">
-            {workspaces.length > 1 && <select aria-label="Workspace" value={workspaceId} onChange={(event) => changeWorkspace(event.target.value)} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2">{workspaces.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</select>}
-            <input aria-label="Mês do orçamento" type="month" required value={month} onChange={(event) => changeMonth(event.target.value)} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2" />
+          <div className="flex max-w-full flex-wrap gap-2">
+            {workspaces.length > 1 && <select aria-label="Workspace" value={workspaceId} onChange={(event) => changeWorkspace(event.target.value)} className="max-w-full rounded-lg border border-white/10 bg-slate-900 px-3 py-2">{workspaces.map((item) => <option key={item._id} value={item._id}>{item.name}</option>)}</select>}
+            <input aria-label="Mês do orçamento" type="month" required value={month} onChange={(event) => changeMonth(event.target.value)} className="min-w-0 max-w-full rounded-lg border border-white/10 bg-slate-900 px-3 py-2" />
           </div>
         </div>
         <p className="mt-2 capitalize text-slate-400">{monthLabel}</p>
@@ -143,7 +143,7 @@ export function BudgetManager() {
         {message && <p role="status" className="mt-5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-300">{message}</p>}
         {!loading && workspaces.length === 0 ? <section className="mt-8 rounded-2xl border border-white/10 bg-white/5 p-6">Crie um workspace para configurar orçamentos. <a href="/workspaces" className="text-emerald-400">Criar workspace →</a></section> : (
           <>
-            <form onSubmit={saveBudget} className="mt-7 grid gap-3 rounded-2xl border border-white/10 bg-white/5 p-6 sm:grid-cols-2 lg:grid-cols-4">
+            <form onSubmit={saveBudget} className="mt-7 grid min-w-0 gap-3 rounded-2xl border border-white/10 bg-white/5 p-4 sm:grid-cols-2 sm:p-6 lg:grid-cols-4">
               <select name="categoryId" required aria-label="Categoria do orçamento" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5">
                 <option value="">Selecione categoria</option>{categories.filter((category) => category.type === "expense").map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
               </select>

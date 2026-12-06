@@ -103,8 +103,8 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
   }
 
   return (
-    <main className="min-h-screen bg-slate-950 px-6 py-10 text-white">
-      <div className="mx-auto max-w-4xl">
+    <main className="min-h-screen w-full min-w-0 bg-slate-950 px-4 py-8 text-white sm:px-6 sm:py-10">
+      <div className="mx-auto w-full min-w-0 max-w-4xl">
         <a href="/workspaces" className="text-sm text-emerald-400">← Workspaces</a>
         <h1 className="mt-4 text-3xl font-bold">Membros do workspace</h1>
         <p className="mt-2 text-sm text-slate-400">Seu perfil: {myRole === "admin" ? "Administrador" : myRole === "editor" ? "Editor" : "Visualizador"}</p>
@@ -114,7 +114,7 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
           <section className="mt-7 rounded-2xl border border-white/10 bg-white/5 p-6">
             <h2 className="font-semibold">Convidar por e-mail</h2>
             <p className="mt-1 text-sm text-slate-400">O link do convite será gerado para você compartilhar. Ele expira em sete dias.</p>
-            <form onSubmit={createInvitation} className="mt-4 grid gap-3 sm:grid-cols-[1fr_170px_auto]">
+            <form onSubmit={createInvitation} className="mt-4 grid min-w-0 gap-3 sm:grid-cols-[minmax(0,1fr)_170px_auto]">
               <input name="email" required type="email" placeholder="E-mail do participante" aria-label="E-mail do participante" className="rounded-lg border border-white/10 bg-slate-900 px-4 py-3" />
               <select name="role" aria-label="Perfil do participante" className="rounded-lg border border-white/10 bg-slate-900 px-4 py-3"><option value="editor">Editor</option><option value="viewer">Visualizador</option></select>
               <button disabled={saving} className="rounded-lg bg-emerald-500 px-4 py-3 font-semibold text-emerald-950 disabled:opacity-60">{saving ? "Gerando..." : "Gerar convite"}</button>
@@ -128,8 +128,8 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
           {loading ? <p className="px-5 py-7 text-sm text-slate-400">Carregando...</p> : members.length === 0 ? <p className="px-5 py-7 text-sm text-slate-400">Nenhum participante encontrado.</p> : (
             <ul className="divide-y divide-white/10">
               {members.map((member) => <li key={member.userId} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-                <div><p className="font-medium">{member.name}{member.isOwner ? " · Proprietário" : ""}</p><p className="mt-1 text-sm text-slate-400">{member.email}</p></div>
-                <div className="flex items-center gap-2">
+                <div className="min-w-0"><p className="break-words font-medium">{member.name}{member.isOwner ? " · Proprietário" : ""}</p><p className="mt-1 break-all text-sm text-slate-400">{member.email}</p></div>
+                <div className="flex flex-wrap items-center gap-2">
                   {myRole === "admin" && !member.isOwner ? <select aria-label={`Perfil de ${member.name}`} value={member.role} onChange={(event) => void updateRole(member.userId, event.target.value as Member["role"])} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm"><option value="admin">Admin</option><option value="editor">Editor</option><option value="viewer">Visualizador</option></select> : <span className="rounded-full bg-white/10 px-3 py-1 text-xs">{member.role}</span>}
                   {myRole === "admin" && !member.isOwner && <button type="button" onClick={() => void removeMember(member.userId)} className="rounded-lg border border-red-400/20 px-3 py-2 text-sm text-red-300 hover:bg-red-400/10">Remover</button>}
                 </div>
@@ -140,7 +140,7 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
 
         {myRole === "admin" && invitations.length > 0 && <section className="mt-6 overflow-hidden rounded-2xl border border-white/10 bg-white/5">
           <h2 className="border-b border-white/10 px-5 py-4 font-semibold">Convites pendentes</h2>
-          <ul className="divide-y divide-white/10">{invitations.map((invite) => <li key={invite._id} className="flex justify-between gap-3 px-5 py-4 text-sm"><span>{invite.email} · {invite.role}</span><span className="text-slate-400">Expira em {new Intl.DateTimeFormat("pt-BR").format(new Date(invite.expiresAt))}</span></li>)}</ul>
+          <ul className="divide-y divide-white/10">{invitations.map((invite) => <li key={invite._id} className="flex flex-wrap justify-between gap-2 px-5 py-4 text-sm"><span className="break-all">{invite.email} · {invite.role}</span><span className="text-slate-400">Expira em {new Intl.DateTimeFormat("pt-BR").format(new Date(invite.expiresAt))}</span></li>)}</ul>
         </section>}
       </div>
     </main>

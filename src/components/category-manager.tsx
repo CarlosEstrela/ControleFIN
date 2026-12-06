@@ -69,8 +69,8 @@ export function CategoryManager() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-950 px-6 py-10 text-white">
-      <div className="mx-auto max-w-3xl">
+    <main className="min-h-screen w-full min-w-0 bg-slate-950 px-4 py-8 text-white sm:px-6 sm:py-10">
+      <div className="mx-auto w-full min-w-0 max-w-3xl">
         <a href="/dashboard" className="text-sm text-emerald-400">← Voltar ao dashboard</a>
         <h1 className="mt-4 text-3xl font-bold">Categorias</h1>
         {workspaces.length > 1 && (
@@ -102,7 +102,7 @@ export function CategoryManager() {
           </section>
         ) : (
           <>
-            <form onSubmit={addCategory} className="mt-8 grid gap-3 rounded-2xl border border-white/10 bg-white/5 p-6 sm:grid-cols-[1fr_180px_auto]">
+            <form onSubmit={addCategory} className="mt-8 grid min-w-0 gap-3 rounded-2xl border border-white/10 bg-white/5 p-4 sm:grid-cols-[minmax(0,1fr)_180px_auto] sm:p-6">
               <input name="name" required minLength={2} maxLength={60} placeholder="Nome da categoria" aria-label="Nome da categoria" className="rounded-lg border border-white/10 bg-slate-900 px-4 py-3" />
               <select name="type" aria-label="Tipo da categoria" className="rounded-lg border border-white/10 bg-slate-900 px-4 py-3">
                 <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
@@ -113,7 +113,7 @@ export function CategoryManager() {
               <h2 className="font-semibold">Categorias cadastradas</h2>
               {loading ? <p className="mt-4 text-sm text-slate-400">Carregando...</p> : categories.length === 0 ? <p className="mt-4 text-sm text-slate-400">Nenhuma categoria cadastrada neste workspace.</p> : (
                 <ul className="mt-4 divide-y divide-white/10">
-                  {categories.map((category) => <li key={category._id} className="flex justify-between py-3"><span>{category.name}</span><span className="text-sm text-slate-400">{typeLabels[category.type]}</span></li>)}
+                  {categories.map((category) => <li key={category._id} className="flex flex-wrap justify-between gap-2 py-3"><span className="min-w-0 break-words">{category.name}</span><span className="shrink-0 text-sm text-slate-400">{typeLabels[category.type]}</span></li>)}
                 </ul>
               )}
             </section>

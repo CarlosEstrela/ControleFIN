@@ -88,6 +88,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [balance, setBalance] = useState<Balance | null>(null);
   const [offlineMode, setOfflineMode] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [transactionType, setTransactionType] = useState<"income" | "expense" | "investment">("expense");
   const [recurringType, setRecurringType] = useState<"income" | "expense" | "investment">("expense");
   const [editType, setEditType] = useState<Transaction["type"]>("expense");
@@ -617,31 +618,52 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   const monthLabel = new Intl.DateTimeFormat("pt-BR", { month: "long", year: "numeric" }).format(new Date(`${month}-01T12:00:00`));
 
   return (
-    <main className="min-h-screen bg-slate-950 text-white">
-      <nav className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 px-6 py-4">
-        <a href="/dashboard" className="font-semibold">Financeira Compartilhada</a>
-        <div className="flex items-center gap-3">
+    <main className="min-h-screen w-full min-w-0 bg-slate-950 text-white">
+      <nav className="border-b border-white/10 px-4 py-4 sm:flex sm:flex-wrap sm:items-center sm:justify-between sm:gap-4 sm:px-6">
+        <div className="flex items-center justify-between gap-3">
+          <a href="/dashboard" className="font-semibold">Financeira Compartilhada</a>
+          <button
+            type="button"
+            className="rounded-lg border border-white/10 p-2 text-slate-300 hover:bg-white/10 sm:hidden"
+            aria-label={mobileMenuOpen ? "Fechar menu" : "Abrir menu"}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="primary-navigation"
+            onClick={() => setMobileMenuOpen((open) => !open)}
+          >
+            {mobileMenuOpen ? (
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5">
+                <path strokeLinecap="round" d="m6 6 12 12M18 6 6 18" />
+              </svg>
+            ) : (
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-5 w-5">
+                <path strokeLinecap="round" d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            )}
+          </button>
+        </div>
+        <div id="primary-navigation" className={`${mobileMenuOpen ? "flex" : "hidden"} mt-3 min-w-0 flex-col items-stretch gap-3 sm:mt-0 sm:flex sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3 sm:gap-y-2`}>
           {workspaces.length > 0 && (
-            <select aria-label="Workspace ativo" value={workspaceId} onChange={(event) => selectWorkspace(event.target.value)} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm">
+            <select aria-label="Workspace ativo" value={workspaceId} onChange={(event) => selectWorkspace(event.target.value)} className="max-w-full rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm">
               {workspaces.map((workspace) => <option key={workspace._id} value={workspace._id}>{workspace.name}</option>)}
             </select>
           )}
-          <a href="/workspaces" className="text-sm text-slate-400 hover:text-white">Workspaces</a>
-          <a href="/categories" className="text-sm text-slate-400 hover:text-white">Categorias</a>
-          <a href="/budgets" className="text-sm text-slate-400 hover:text-white">Orçamentos</a>
-          <a href="/transactions" className="text-sm text-emerald-400 hover:text-emerald-300">Lançamentos</a>
+          <a href="/dashboard" onClick={() => setMobileMenuOpen(false)} aria-current={view === "dashboard" ? "page" : undefined} className={`text-sm hover:text-white ${view === "dashboard" ? "text-emerald-400" : "text-slate-400"}`}>Dashboard</a>
+          <a href="/workspaces" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Workspaces</a>
+          <a href="/categories" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Categorias</a>
+          <a href="/budgets" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Orçamentos</a>
+          <a href="/transactions" onClick={() => setMobileMenuOpen(false)} aria-current={view === "transactions" ? "page" : undefined} className={`text-sm hover:text-white ${view === "transactions" ? "text-emerald-400" : "text-slate-400"}`}>Lançamentos</a>
           <span className={`rounded-full px-2.5 py-1 text-xs ${offlineMode ? "bg-amber-400/10 text-amber-300" : "bg-emerald-400/10 text-emerald-300"}`}>{offlineMode ? "Offline · Local" : "Sincronizado"}</span>
           <button type="button" onClick={() => void leaveAccount()} className="text-sm text-slate-400 hover:text-white">Sair</button>
         </div>
       </nav>
 
-      <div className="mx-auto max-w-6xl px-6 py-8">
+      <div className="mx-auto w-full min-w-0 max-w-6xl px-4 py-6 sm:px-6 sm:py-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <p className="text-sm capitalize text-emerald-400">{monthLabel}</p>
             <h1 className="mt-1 text-3xl font-bold">{view === "dashboard" ? "Resumo financeiro" : "Lançamentos"}</h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex max-w-full flex-wrap items-center gap-2">
             <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(-1)} className="rounded-lg border border-white/10 px-3 py-2 hover:bg-white/5">←</button>
             <input aria-label="Selecionar mês" type="month" value={month} onChange={(event) => selectMonth(event.target.value)} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white" />
             <button type="button" aria-label="Próximo mês" onClick={() => changeMonth(1)} className="rounded-lg border border-white/10 px-3 py-2 hover:bg-white/5">→</button>
@@ -780,11 +802,11 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                 <div className="divide-y divide-white/10">
                   {(view === "dashboard" ? recentTransactions.slice(0, 6) : recentTransactions).map((item) => (
                     <div key={item._id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-                      <div>
+                      <div className="min-w-0 flex-1">
                         <p className="font-medium">{item.description}</p>
                         <p className="mt-1 text-xs capitalize text-slate-400">{item.type === "income" ? "Receita" : item.type === "investment" ? "Investimento" : "Despesa"}{item.installmentNumber ? ` · Parcela ${item.installmentNumber}` : ""}{item.recurringNumber ? ` · Recorrência ${item.recurringNumber}` : ""} · {formatDate(item.dueDate ?? item.transactionDate)} · {item.status === "paid" ? "Pago" : item.status === "cancelled" ? "Cancelado" : "Pendente"}</p>
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex max-w-full flex-wrap items-center gap-3">
                         <p className={`font-semibold ${item.type === "income" ? "text-emerald-400" : "text-white"}`}>{item.type === "income" ? "+" : "−"}{currency.format(item.amount / 100)}</p>
                         {view === "transactions" && item.status !== "cancelled" && <button type="button" onClick={() => { setEditingTransaction(item); setEditType(item.type); }} className="rounded-md border border-white/10 px-2.5 py-1.5 text-xs hover:bg-white/10">Editar</button>}
                         {item.status === "pending" && <button type="button" onClick={() => void markAsPaid(item)} className="rounded-md border border-white/10 px-2.5 py-1.5 text-xs hover:bg-white/10">Marcar pago</button>}
