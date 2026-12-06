@@ -1,6 +1,6 @@
 "use client";
 
-import { signIn } from "next-auth/react";
+import { getSession, signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { getSafeCallbackUrl } from "@/lib/safe-callback-url";
@@ -18,7 +18,8 @@ export default function LoginPage() {
       const callbackUrl = getSafeCallbackUrl(window.location.search);
       const result = await signIn("credentials", { email: String(form.get("email") ?? ""), password: String(form.get("password") ?? ""), redirect: false, callbackUrl });
       if (result?.error) setError("E-mail ou senha inválidos");
-      else router.push(callbackUrl);
+      else if (!(await getSession())) setError("Login aceito, mas a sessão não foi salva neste navegador. Confira cookies e tente novamente.");
+      else window.location.assign(callbackUrl);
     } catch {
       setError("Falha de conexão. Tente novamente.");
     } finally {

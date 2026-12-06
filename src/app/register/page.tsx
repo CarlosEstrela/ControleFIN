@@ -1,6 +1,6 @@
 "use client";
 
-import { signIn } from "next-auth/react";
+import { getSession, signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import { getSafeCallbackUrl } from "@/lib/safe-callback-url";
@@ -41,7 +41,8 @@ export default function RegisterPage() {
         callbackUrl,
       });
       if (result?.error) setError("Conta criada, mas não foi possível entrar. Tente fazer login.");
-      else router.push(callbackUrl);
+      else if (!(await getSession())) setError("Conta criada, mas a sessão não foi salva neste navegador. Faça login novamente.");
+      else window.location.assign(callbackUrl);
     } catch {
       setError("Falha de conexão. Verifique sua internet e tente novamente.");
     } finally {

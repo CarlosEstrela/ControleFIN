@@ -29,6 +29,8 @@ Ainda não estão implementados: sincronização Pull incremental para refletir 
 4. Execute `npm install`.
 5. Execute `npm run dev`.
 
+Para testar em um celular na mesma rede, acesse o endereço LAN do computador (por exemplo, `http://<IP-do-computador>:3000`) e deixe `NEXTAUTH_URL` sem definir; assim, o login usa o mesmo host aberto no navegador. O Next.js permite origens RFC1918 IPv4 locais (`10/8`, `172.16/12` e `192.168/16`) e loopback nas Server Actions. Em produção, configure `NEXTAUTH_URL` com a URL pública HTTPS da aplicação e ajuste `allowedOrigins` somente se houver um proxy com origem distinta.
+
 ## Scripts
 
 - `npm run dev` inicia o servidor local.
