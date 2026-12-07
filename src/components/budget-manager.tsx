@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CurrencyInput, parseBRLToCents } from "@/components/currency-input";
 
 type Workspace = { _id: string; name: string };
 type Category = { _id: string; name: string; type: "income" | "expense" | "investment" };
@@ -89,8 +90,8 @@ export function BudgetManager() {
           year: Number(month.slice(0, 4)),
           month: Number(month.slice(5, 7)),
           categoryId: String(values.get("categoryId") ?? ""),
-          plannedAmount: Math.round(Number(values.get("plannedAmount")) * 100),
-          spendingLimit: values.get("spendingLimit") ? Math.round(Number(values.get("spendingLimit")) * 100) : undefined,
+          plannedAmount: parseBRLToCents(values.get("plannedAmount")),
+          spendingLimit: values.get("spendingLimit") ? parseBRLToCents(values.get("spendingLimit")) : undefined,
         }),
       });
       const data = await response.json();
@@ -145,8 +146,8 @@ export function BudgetManager() {
               <select name="categoryId" required aria-label="Categoria do orçamento" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5">
                 <option value="">Selecione categoria</option>{categories.filter((category) => category.type === "expense").map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
               </select>
-              <input name="plannedAmount" required type="number" min="0" step="0.01" placeholder="Planejado (R$)" aria-label="Valor planejado" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5" />
-              <input name="spendingLimit" type="number" min="0" step="0.01" placeholder="Limite (R$), opcional" aria-label="Limite de gastos" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5" />
+              <CurrencyInput name="plannedAmount" required placeholder="0,00" aria-label="Valor planejado" />
+              <CurrencyInput name="spendingLimit" placeholder="Limite opcional" aria-label="Limite de gastos" />
               <button disabled={saving || !workspaceId} className="rounded-lg bg-emerald-500 px-4 py-2.5 font-semibold text-emerald-950 disabled:opacity-60">{saving ? "Salvando..." : "Salvar orçamento"}</button>
             </form>
             <section className="mt-6 overflow-hidden rounded-2xl border border-white/10 bg-white/5">

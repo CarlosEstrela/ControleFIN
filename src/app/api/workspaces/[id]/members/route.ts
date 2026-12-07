@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { connectToDatabase } from "@/lib/mongodb";
 import { requireWorkspace } from "@/lib/rbac";
-import { Workspace, WorkspaceMember } from "@/models/core";
+import { User, Workspace, WorkspaceInvitation, WorkspaceMember } from "@/models/core";
 import { AuditLog } from "@/models/sync";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -36,6 +36,51 @@ export async function GET(_request: Request, { params }: RouteContext) {
   } catch (error) {
     console.error("Falha ao listar membros do workspace:", error);
     return NextResponse.json({ error: "Erro ao carregar membros" }, { status: 500 });
+  }
+}
+
+export async function POST(request: Request, { params }: RouteContext) {
+  const { id } = await params;
+  const parsed = z.object({
+    email: z.string().trim().email().transform((email) => email.toLowerCase()),
+  }).safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return NextResponse.json({ error: "Informe um e-mail válido" }, { status: 400 });
+  const access = await requireWorkspace(id, ["admin"]);
+  if ("error" in access) return NextResponse.json({ error: access.error }, { status: access.status });
+
+  try {
+    await connectToDatabase();
+    const user = await User.findOne({ email: parsed.data.email }).select("_id name email").lean();
+    if (!user) {
+      return NextResponse.json({ error: "Não existe uma conta com este e-mail. A pessoa precisa criar uma conta antes de ser adicionada." }, { status: 404 });
+    }
+
+    const previousMembership = await WorkspaceMember.findOne({ workspaceId: id, userId: user._id }).lean();
+    if (previousMembership?.status === "active") {
+      return NextResponse.json({ error: "Este usuário já participa do workspace" }, { status: 409 });
+    }
+
+    await WorkspaceMember.findOneAndUpdate(
+      { workspaceId: id, userId: user._id },
+      {
+        $set: { role: "editor", status: "active", invitedBy: access.session.user!.id, joinedAt: new Date() },
+      },
+      { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true },
+    );
+    await WorkspaceInvitation.deleteMany({ workspaceId: id, email: parsed.data.email, acceptedAt: null });
+    await AuditLog.create({
+      workspaceId: id,
+      userId: access.session.user!.id,
+      entity: "workspaceMember",
+      entityId: String(user._id),
+      action: previousMembership ? "update" : "create",
+      previousData: previousMembership ? { role: previousMembership.role, status: previousMembership.status } : undefined,
+      newData: { email: user.email, role: "editor", status: "active" },
+    });
+    return NextResponse.json({ email: user.email, name: user.name, role: "editor" }, { status: 201 });
+  } catch (error) {
+    console.error("Falha ao adicionar membro ao workspace:", error);
+    return NextResponse.json({ error: "Erro interno ao adicionar o membro" }, { status: 500 });
   }
 }
 

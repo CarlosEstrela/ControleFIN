@@ -16,13 +16,18 @@ Aplicação Next.js para controle financeiro compartilhado.
 - Marcação individual de lançamentos pendentes como pagos.
 - Cálculo de saldo atual e saldo previsto em centavos.
 - Compras parceladas com geração automática das parcelas e rateio do restante de centavos.
+- Gestão de cartões em `/cards`, com cadastro, edição de nome/limite e remoção/restauração. Cartões removidos são arquivados para preservar compras e faturas anteriores.
+- Lançamentos, parcelamentos e recorrências vinculados a cartão são agrupados numa fatura mensal pelo ciclo entre fechamentos; os itens individuais ficam disponíveis no extrato detalhado da fatura.
+- Quitação registrada por fatura, para evitar que compras no cartão sejam contadas também como pagamentos individuais no saldo.
 - Orçamentos mensais por categoria e comparação com despesas realizadas.
-- Convites de workspace por e-mail com validade de sete dias, compartilhamento do link pelo celular, entrada automática no workspace convidado, gestão de membros e perfis Admin/Editor/Visualizador.
+- Adição imediata de usuários já cadastrados ao workspace pelo e-mail (como Editor, sem confirmação), além de gestão de membros e perfis Admin/Editor/Visualizador.
 - Ajuste manual de saldo com controle de versão e registro de auditoria.
 - Service Worker para cache do shell, cache de transações/categorias no IndexedDB e fila persistente de lançamentos, pagamentos e parcelamentos offline.
 - Push de operações com idempotência e detecção de conflito por versão.
 
-Ainda não estão implementados: sincronização Pull incremental para refletir alterações de outros dispositivos, interface para resolver conflitos, edição/cancelamento de parcelamentos, criação de recorrências offline, cartões/faturas e relatórios gráficos.
+Ainda não estão implementados: sincronização Pull incremental para refletir alterações de outros dispositivos, interface para resolver conflitos, edição/cancelamento de parcelamentos, criação de recorrências offline e relatórios gráficos.
+
+Para cartões, o ciclo da fatura começa no dia seguinte ao fechamento anterior e termina no fechamento do mês; dias de fechamento ou vencimento indisponíveis em um mês são ajustados para o último dia daquele mês. A lista mensal de faturas usa o mês do vencimento.
 
 ## Desenvolvimento
 

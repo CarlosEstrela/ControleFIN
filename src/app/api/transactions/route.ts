@@ -2,13 +2,14 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkspace } from "@/lib/rbac";
 import { connectToDatabase } from "@/lib/mongodb";
-import { Category, Transaction } from "@/models/finance";
+import { Category, CreditCard, Transaction } from "@/models/finance";
 import { AuditLog, SyncOperation } from "@/models/sync";
 
 const schema = z.object({
   workspaceId: z.string(), id: z.string().optional(), description: z.string().min(2), details: z.string().max(2000).optional(), amount: z.number().int().positive(),
   type: z.enum(["income", "expense", "investment"]), categoryId: z.string().regex(/^[a-f\d]{24}$/i).optional(), subcategoryId: z.string().optional(),
   paymentMethodId: z.string().optional(), transactionDate: z.string(), dueDate: z.string().optional(), paidAt: z.string().optional(),
+  creditCardId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
   status: z.enum(["paid", "pending", "cancelled"]), operationId: z.string().optional(),
 });
 
@@ -47,6 +48,11 @@ export async function POST(request: Request) {
       const category = await Category.findOne({ _id: parsed.data.categoryId, workspaceId: parsed.data.workspaceId, type: parsed.data.type }).lean();
       if (!category) return NextResponse.json({ error: "Categoria inválida para este workspace e tipo de lançamento" }, { status: 400 });
     }
+    if (parsed.data.creditCardId) {
+      if (parsed.data.type !== "expense") return NextResponse.json({ error: "Cartão de crédito só pode ser vinculado a despesas" }, { status: 400 });
+      const card = await CreditCard.findOne({ _id: parsed.data.creditCardId, workspaceId: parsed.data.workspaceId, active: true }).lean();
+      if (!card) return NextResponse.json({ error: "Cartão de crédito inválido para este workspace" }, { status: 400 });
+    }
     if (parsed.data.operationId) {
       const existing = await SyncOperation.findById(parsed.data.operationId).lean();
       if (existing) {
@@ -60,10 +66,11 @@ export async function POST(request: Request) {
     const userId = access.session.user!.id!;
     const payload = {
       ...parsed.data,
+      status: parsed.data.creditCardId ? "pending" as const : parsed.data.status,
+      paidAt: parsed.data.creditCardId ? undefined : parsed.data.paidAt ? new Date(parsed.data.paidAt) : undefined,
       _id: id,
       transactionDate: new Date(parsed.data.transactionDate),
       dueDate: parsed.data.dueDate ? new Date(parsed.data.dueDate) : undefined,
-      paidAt: parsed.data.paidAt ? new Date(parsed.data.paidAt) : undefined,
       createdBy: userId,
       updatedBy: userId,
       version: 1,

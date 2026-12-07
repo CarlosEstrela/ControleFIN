@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { connectToDatabase } from "@/lib/mongodb";
 import { requireWorkspace } from "@/lib/rbac";
-import { Category, Transaction } from "@/models/finance";
+import { Category, CreditCard, Transaction } from "@/models/finance";
 import { AuditLog } from "@/models/sync";
 
 const schema = z.object({
@@ -17,6 +17,7 @@ const schema = z.object({
   transactionDate: z.string().optional(),
   dueDate: z.string().optional(),
   paidAt: z.string().optional(),
+  creditCardId: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional(),
 }).strict();
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -41,9 +42,18 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (!current) return NextResponse.json({ error: "Lançamento não encontrado" }, { status: 404 });
     if (body.baseVersion !== current.version) return NextResponse.json({ error: "Conflito de versão", server: current }, { status: 409 });
     const nextType = body.type ?? current.type;
+    if ((body.creditCardId ?? (body.creditCardId === null ? undefined : current.creditCardId?.toString())) && body.status === "paid") {
+      return NextResponse.json({ error: "Despesas no cartão são pagas ao quitar a fatura, não individualmente" }, { status: 400 });
+    }
     if (body.categoryId) {
       const category = await Category.findOne({ _id: body.categoryId, workspaceId: body.workspaceId, type: nextType }).lean();
       if (!category) return NextResponse.json({ error: "Categoria inválida para este workspace e tipo de lançamento" }, { status: 400 });
+    }
+    const nextCardId = body.creditCardId === undefined ? current.creditCardId?.toString() : body.creditCardId ?? undefined;
+    if (nextCardId) {
+      if (nextType !== "expense") return NextResponse.json({ error: "Cartão de crédito só pode ser vinculado a despesas" }, { status: 400 });
+      const card = await CreditCard.findOne({ _id: nextCardId, workspaceId: body.workspaceId, active: true }).lean();
+      if (!card) return NextResponse.json({ error: "Cartão de crédito inválido para este workspace" }, { status: 400 });
     }
     const previous = current.toObject();
     const update: Record<string, unknown> = { updatedBy: access.session.user!.id, version: current.version + 1 };
@@ -62,6 +72,10 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (body.paidAt !== undefined) update.paidAt = new Date(body.paidAt);
     else if (body.status === "paid" && current.status !== "paid") update.paidAt = new Date();
     else if (body.status === "pending") unset.paidAt = 1;
+    if (body.creditCardId !== undefined) {
+      if (body.creditCardId === null) unset.creditCardId = 1;
+      else update.creditCardId = body.creditCardId;
+    }
     const query: { $set: Record<string, unknown>; $unset?: Record<string, 1> } = { $set: update };
     if (Object.keys(unset).length > 0) query.$unset = unset;
     const transaction = await Transaction.findOneAndUpdate(

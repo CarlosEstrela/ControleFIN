@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkspace } from "@/lib/rbac";
 import { connectToDatabase } from "@/lib/mongodb";
-import { Category, InstallmentGroup, Transaction } from "@/models/finance";
+import { Category, CreditCard, InstallmentGroup, Transaction } from "@/models/finance";
 import { AuditLog, SyncOperation } from "@/models/sync";
 
 const schema = z.object({
@@ -17,6 +17,7 @@ const schema = z.object({
   firstDueDate: z.string(),
   categoryId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
   paymentMethodId: z.string().optional(),
+  creditCardId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
 });
 
 function installmentDate(firstDueDate: Date, index: number) {
@@ -72,6 +73,9 @@ export async function POST(request: Request) {
       const category = await Category.findOne({ _id: parsed.data.categoryId, workspaceId: parsed.data.workspaceId, type: "expense" }).lean();
       if (!category) return NextResponse.json({ error: "Categoria inválida para este workspace" }, { status: 400 });
     }
+    if (parsed.data.creditCardId && !(await CreditCard.exists({ _id: parsed.data.creditCardId, workspaceId: parsed.data.workspaceId, active: true }))) {
+      return NextResponse.json({ error: "Cartão de crédito inválido para este workspace" }, { status: 400 });
+    }
   } catch (error) {
     console.error("Falha ao validar parcelamento:", error);
     return NextResponse.json({ error: "Erro ao validar os dados do parcelamento" }, { status: 500 });
@@ -92,6 +96,7 @@ export async function POST(request: Request) {
       type: "expense" as const,
       categoryId: parsed.data.categoryId,
       paymentMethodId: parsed.data.paymentMethodId,
+      creditCardId: parsed.data.creditCardId,
       transactionDate: dueDate,
       dueDate,
       status: "pending" as const,

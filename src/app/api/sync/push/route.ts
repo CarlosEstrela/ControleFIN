@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkspace } from "@/lib/rbac";
 import { connectToDatabase } from "@/lib/mongodb";
-import { Category, InstallmentGroup, Transaction } from "@/models/finance";
+import { Category, CreditCard, InstallmentGroup, Transaction } from "@/models/finance";
 import { AuditLog, SyncOperation } from "@/models/sync";
 
 const operationSchema = z.object({
@@ -25,6 +25,7 @@ const transactionCreateSchema = z.object({
   amount: z.number().int().positive(),
   type: z.enum(["income", "expense", "investment"]),
   categoryId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+  creditCardId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
   subcategoryId: z.string().optional(),
   paymentMethodId: z.string().optional(),
   transactionDate: z.string(),
@@ -35,6 +36,7 @@ const transactionCreateSchema = z.object({
 
 const transactionUpdateSchema = transactionCreateSchema.partial().extend({
   categoryId: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional(),
+  creditCardId: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional(),
 }).refine((value) => Object.keys(value).length > 0, "Informe ao menos um campo para atualizar");
 const installmentCreateSchema = z.object({
   description: z.string().trim().min(2),
@@ -44,6 +46,7 @@ const installmentCreateSchema = z.object({
   purchaseDate: z.string(),
   firstDueDate: z.string(),
   categoryId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+  creditCardId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
   installmentIds: z.array(z.string().uuid()).min(2).max(120),
 });
 
@@ -106,6 +109,8 @@ export async function POST(request: Request) {
           message = "O parcelamento já existe no servidor";
         } else if (payload.data.categoryId && !(await Category.exists({ _id: payload.data.categoryId, workspaceId: parsed.data.workspaceId, type: "expense" }))) {
           message = "Categoria inválida para este workspace";
+        } else if (payload.data.creditCardId && !(await CreditCard.exists({ _id: payload.data.creditCardId, workspaceId: parsed.data.workspaceId, active: true }))) {
+          message = "Cartão de crédito inválido para este workspace";
         } else {
           const baseAmount = Math.floor(payload.data.totalAmount / payload.data.totalInstallments);
           const remainder = payload.data.totalAmount % payload.data.totalInstallments;
@@ -120,6 +125,7 @@ export async function POST(request: Request) {
               amount: baseAmount + (index < remainder ? 1 : 0),
               type: "expense" as const,
               categoryId: payload.data.categoryId,
+              creditCardId: payload.data.creditCardId,
               transactionDate: dueDate,
               dueDate,
               status: "pending" as const,
@@ -142,6 +148,7 @@ export async function POST(request: Request) {
               purchaseDate: new Date(payload.data.purchaseDate),
               firstDueDate,
               categoryId: payload.data.categoryId,
+              creditCardId: payload.data.creditCardId,
               createdBy: userId,
             });
             await Transaction.insertMany(transactions);
@@ -182,13 +189,32 @@ export async function POST(request: Request) {
               continue;
             }
           }
+          if (payload.data.creditCardId && payload.data.type !== "expense") {
+            message = "Cartão de crédito só pode ser vinculado a despesas";
+            await SyncOperation.create({ _id: operation.id, workspaceId: parsed.data.workspaceId, userId, operation: operation.operation, entity: operation.entity, entityId: operation.entityId, result });
+            results.push({ id: operation.id, result, message });
+            continue;
+          }
+          if (payload.data.creditCardId && payload.data.status === "paid") {
+            message = "Despesas no cartão são pagas ao quitar a fatura, não individualmente";
+            await SyncOperation.create({ _id: operation.id, workspaceId: parsed.data.workspaceId, userId, operation: operation.operation, entity: operation.entity, entityId: operation.entityId, result });
+            results.push({ id: operation.id, result, message });
+            continue;
+          }
+          if (payload.data.creditCardId && !(await CreditCard.exists({ _id: payload.data.creditCardId, workspaceId: parsed.data.workspaceId, active: true }))) {
+            message = "Cartão de crédito inválido para este workspace";
+            await SyncOperation.create({ _id: operation.id, workspaceId: parsed.data.workspaceId, userId, operation: operation.operation, entity: operation.entity, entityId: operation.entityId, result });
+            results.push({ id: operation.id, result, message });
+            continue;
+          }
           const transaction = await Transaction.create({
             ...payload.data,
+            status: payload.data.creditCardId ? "pending" : payload.data.status,
+            paidAt: payload.data.creditCardId ? undefined : payload.data.paidAt ? new Date(payload.data.paidAt) : undefined,
             _id: operation.entityId,
             workspaceId: parsed.data.workspaceId,
             transactionDate: new Date(payload.data.transactionDate),
             dueDate: payload.data.dueDate ? new Date(payload.data.dueDate) : undefined,
-            paidAt: payload.data.paidAt ? new Date(payload.data.paidAt) : undefined,
             createdBy: userId,
             updatedBy: userId,
             version: 1,
@@ -210,6 +236,15 @@ export async function POST(request: Request) {
           server = current.toObject();
         } else if ([payload.data.transactionDate, payload.data.dueDate, payload.data.paidAt].some((date) => date !== undefined && Number.isNaN(Date.parse(date)))) {
           message = "Uma ou mais datas informadas são inválidas";
+        } else if (payload.data.creditCardId && (payload.data.type ?? current.type) !== "expense") {
+          message = "Cartão de crédito só pode ser vinculado a despesas";
+        } else if (payload.data.creditCardId && !(await CreditCard.exists({ _id: payload.data.creditCardId, workspaceId: parsed.data.workspaceId, active: true }))) {
+          message = "Cartão de crédito inválido para este workspace";
+        } else if (
+          (payload.data.creditCardId ?? (payload.data.creditCardId === null ? undefined : current.creditCardId?.toString())) &&
+          payload.data.status === "paid"
+        ) {
+          message = "Despesas no cartão são pagas ao quitar a fatura, não individualmente";
         } else if ((payload.data.categoryId === null ? undefined : payload.data.categoryId ?? current.categoryId) && !(await Category.exists({ _id: payload.data.categoryId ?? current.categoryId, workspaceId: parsed.data.workspaceId, type: payload.data.type ?? current.type }))) {
           message = "Categoria inválida para este workspace";
         } else {
@@ -221,6 +256,10 @@ export async function POST(request: Request) {
           if (payload.data.categoryId === null) {
             delete update.$set.categoryId;
             update.$unset = { categoryId: 1 };
+          }
+          if (payload.data.creditCardId === null) {
+            delete update.$set.creditCardId;
+            update.$unset = { ...update.$unset, creditCardId: 1 };
           }
           if (payload.data.status === "pending" && payload.data.paidAt === undefined) {
             delete update.$set.paidAt;

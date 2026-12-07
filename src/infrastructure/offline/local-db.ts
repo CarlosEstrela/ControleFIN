@@ -8,6 +8,7 @@ export interface LocalTransaction {
   amount: number;
   type: "income" | "expense" | "investment";
   categoryId?: string;
+  creditCardId?: string;
   status: "paid" | "pending" | "cancelled";
   transactionDate: string;
   dueDate?: string;

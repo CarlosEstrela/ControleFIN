@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkspace } from "@/lib/rbac";
 import { connectToDatabase } from "@/lib/mongodb";
-import { Category, RecurringGroup, Transaction } from "@/models/finance";
+import { Category, CreditCard, RecurringGroup, Transaction } from "@/models/finance";
 import { AuditLog } from "@/models/sync";
 
 const schema = z.object({
@@ -12,6 +12,7 @@ const schema = z.object({
   amount: z.number().int().positive(),
   type: z.enum(["income", "expense", "investment"]),
   categoryId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
+  creditCardId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
   frequency: z.enum(["weekly", "monthly", "yearly"]),
   startDate: z.string(),
   occurrenceCount: z.number().int().min(2).max(120),
@@ -68,6 +69,11 @@ export async function POST(request: Request) {
       const category = await Category.findOne({ _id: parsed.data.categoryId, workspaceId: parsed.data.workspaceId, type: parsed.data.type }).lean();
       if (!category) return NextResponse.json({ error: "Categoria inválida para este workspace e tipo de lançamento" }, { status: 400 });
     }
+    if (parsed.data.creditCardId) {
+      if (parsed.data.type !== "expense" || !(await CreditCard.exists({ _id: parsed.data.creditCardId, workspaceId: parsed.data.workspaceId, active: true }))) {
+        return NextResponse.json({ error: "Cartão de crédito inválido para este workspace e tipo de lançamento" }, { status: 400 });
+      }
+    }
 
     const startDate = new Date(parsed.data.startDate);
     const transactions = Array.from({ length: parsed.data.occurrenceCount }, (_, index) => {
@@ -80,6 +86,7 @@ export async function POST(request: Request) {
         amount: parsed.data.amount,
         type: parsed.data.type,
         categoryId: parsed.data.categoryId,
+        creditCardId: parsed.data.creditCardId,
         transactionDate,
         dueDate: transactionDate,
         status: "pending" as const,
@@ -99,6 +106,7 @@ export async function POST(request: Request) {
       amount: parsed.data.amount,
       type: parsed.data.type,
       categoryId: parsed.data.categoryId,
+      creditCardId: parsed.data.creditCardId,
       frequency: parsed.data.frequency,
       startDate,
       occurrenceCount: parsed.data.occurrenceCount,

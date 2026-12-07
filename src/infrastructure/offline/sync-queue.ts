@@ -16,6 +16,7 @@ export async function saveOfflineTransaction(transaction: NewOfflineTransaction,
       amount: transaction.amount,
       type: transaction.type,
       categoryId: transaction.categoryId,
+      creditCardId: transaction.creditCardId,
       status: transaction.status,
       transactionDate: transaction.transactionDate,
       dueDate: transaction.dueDate,
@@ -40,6 +41,7 @@ export async function saveOfflineInstallments(input: {
   purchaseDate: string;
   firstDueDate: string;
   categoryId?: string;
+  creditCardId?: string;
 }, groupId = crypto.randomUUID(), operationId = crypto.randomUUID()) {
   const baseAmount = Math.floor(input.totalAmount / input.totalInstallments);
   const remainder = input.totalAmount % input.totalInstallments;
@@ -59,6 +61,7 @@ export async function saveOfflineInstallments(input: {
       amount: baseAmount + (index < remainder ? 1 : 0),
       type: "expense",
       categoryId: input.categoryId,
+      creditCardId: input.creditCardId,
       status: "pending",
       transactionDate: dueDateIso,
       dueDate: dueDateIso,
@@ -133,7 +136,7 @@ export async function getCachedCategories(workspaceId: string) {
 export async function saveOfflineUpdate(
   transaction: LocalTransaction,
   baseVersion: number,
-  patch: Partial<Omit<LocalTransaction, "categoryId">> & { categoryId?: string | null },
+  patch: Partial<Omit<LocalTransaction, "categoryId" | "creditCardId">> & { categoryId?: string | null; creditCardId?: string | null },
 ) {
   const operationId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
@@ -141,10 +144,11 @@ export async function saveOfflineUpdate(
     ...transaction,
     ...patch,
     categoryId: patch.categoryId === null ? undefined : patch.categoryId ?? transaction.categoryId,
+    creditCardId: patch.creditCardId === null ? undefined : patch.creditCardId ?? transaction.creditCardId,
     updatedAt: createdAt,
   };
   const payload: Record<string, unknown> = {};
-  for (const key of ["description", "details", "amount", "type", "categoryId", "status", "transactionDate", "dueDate", "paidAt"] as const) {
+  for (const key of ["description", "details", "amount", "type", "categoryId", "creditCardId", "status", "transactionDate", "dueDate", "paidAt"] as const) {
     if (patch[key] !== undefined) payload[key] = patch[key];
   }
   const queueItem: SyncQueueItem = {

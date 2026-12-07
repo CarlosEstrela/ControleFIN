@@ -16,9 +16,24 @@ import {
   saveOfflineUpdate,
 } from "@/infrastructure/offline/sync-queue";
 import { localDb, LocalTransaction } from "@/infrastructure/offline/local-db";
+import { CurrencyInput, parseBRLToCents } from "@/components/currency-input";
 
 type Workspace = { _id: string; name: string };
 type Category = { _id: string; name: string; type: "income" | "expense" | "investment" };
+type CreditCard = { _id: string; name: string; limit: number; closingDay: number; dueDay: number };
+type CardInvoice = {
+  id: string;
+  cardId: string;
+  cardName: string;
+  periodStart: string;
+  periodEnd: string;
+  dueDate: string;
+  status: "pending" | "paid";
+  paidAt?: string;
+  total: number;
+  purchases: Transaction[];
+};
+type MonthlyEntry = { kind: "transaction"; transaction: Transaction } | { kind: "invoice"; invoice: CardInvoice };
 type Transaction = {
   _id: string;
   description: string;
@@ -26,6 +41,7 @@ type Transaction = {
   amount: number;
   type: "income" | "expense" | "investment";
   categoryId?: string;
+  creditCardId?: string;
   workspaceId: string;
   status: "paid" | "pending" | "cancelled";
   transactionDate: string;
@@ -60,15 +76,103 @@ function dateInputValue(value?: string) {
   return value.slice(0, 10);
 }
 
+function CardInvoiceEntry({
+  invoice,
+  view,
+  onSetPaid,
+  onEditPurchase,
+  onDeletePurchase,
+  deletingTransactionId,
+}: {
+  invoice: CardInvoice;
+  view: "dashboard" | "transactions";
+  onSetPaid: (invoice: CardInvoice) => void;
+  onEditPurchase: (purchase: Transaction) => void;
+  onDeletePurchase: (purchase: Transaction) => void;
+  deletingTransactionId: string;
+}) {
+  return (
+    <details className="group min-w-0 overflow-hidden rounded-2xl border border-indigo-300/25 bg-gradient-to-br from-indigo-500/[0.13] via-slate-900 to-sky-500/[0.08] shadow-lg shadow-indigo-950/20 transition duration-200 hover:-translate-y-0.5 hover:border-indigo-200/40 hover:shadow-indigo-950/40">
+      <summary className="relative cursor-pointer list-none p-3.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400 sm:p-4 [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="pointer-events-none absolute -right-7 -top-10 h-32 w-32 rounded-full bg-sky-400/10 blur-2xl" />
+        <span className="relative flex items-start justify-between gap-3">
+          <span className="flex min-w-0 items-center gap-2.5">
+            <span aria-hidden="true" className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-200/10 bg-sky-300/10 text-sky-200">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-5 w-5">
+                <rect x="3" y="5" width="18" height="14" rx="2" />
+                <path d="M3 10h18M7 15h3" strokeLinecap="round" />
+              </svg>
+            </span>
+            <span className="min-w-0">
+              <span className="block text-[11px] font-semibold uppercase tracking-[0.16em] text-sky-200/70">Fatura do cartão</span>
+              <span className="mt-0.5 block break-words text-base font-semibold leading-snug text-white">{invoice.cardName}</span>
+            </span>
+          </span>
+          <span className="flex shrink-0 items-center gap-2">
+            <span className={`rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide ${invoice.status === "paid" ? "border-emerald-300/20 bg-emerald-300/10 text-emerald-200" : "border-amber-300/20 bg-amber-300/10 text-amber-100"}`}>
+              {invoice.status === "paid" ? "Paga" : "Em aberto"}
+            </span>
+            <span aria-hidden="true" className="text-slate-400 transition-transform group-open:rotate-180">⌄</span>
+          </span>
+        </span>
+        <span className="relative mt-4 flex flex-wrap items-end justify-between gap-3">
+          <span>
+            <span className="block text-xs text-slate-400">Valor total</span>
+            <span className="mt-1 block text-xl font-bold tracking-tight text-white sm:text-2xl">{currency.format(invoice.total / 100)}</span>
+          </span>
+          <span className="rounded-lg border border-white/10 bg-slate-950/40 px-2.5 py-1.5 text-right">
+            <span className="block text-[10px] uppercase tracking-wide text-slate-500">Vencimento</span>
+            <span className="mt-0.5 block text-sm font-semibold text-slate-100">{formatDate(invoice.dueDate)}</span>
+          </span>
+        </span>
+        <span className="relative mt-3 flex items-center justify-between border-t border-white/[0.08] pt-2.5 text-xs text-slate-400">
+          <span>{invoice.purchases.length} {invoice.purchases.length === 1 ? "compra" : "compras"} no período</span>
+          <span>Ver extrato <span aria-hidden="true" className="text-sky-200">↓</span></span>
+        </span>
+      </summary>
+      <div className="border-t border-indigo-200/10 bg-slate-950/35 px-3.5 pb-3.5 pt-2.5 sm:px-4 sm:pb-4">
+        <p className="mb-2 text-xs text-slate-400">Período da fatura <span className="text-slate-200">{formatDate(invoice.periodStart)} – {formatDate(invoice.periodEnd)}</span></p>
+        {invoice.purchases.length === 0 ? <p className="py-3 text-sm text-slate-400">Nenhuma compra nesta fatura.</p> : (
+          <ul className="divide-y divide-white/10">
+            {invoice.purchases.map((purchase) => (
+              <li key={purchase._id} className="flex justify-between gap-3 py-3 text-sm">
+                <span className="min-w-0">
+                  <span className="block break-words">{purchase.description}</span>
+                  {purchase.details?.trim() && <span className="mt-1 block whitespace-pre-wrap break-words text-xs text-slate-400">{purchase.details}</span>}
+                  <span className="mt-1 block text-xs text-slate-400">
+                    {formatDate(purchase.transactionDate)}{purchase.recurringNumber ? " · Recorrente" : ""}{purchase.installmentNumber ? ` · Parcela ${purchase.installmentNumber}` : ""}
+                  </span>
+                  {view === "transactions" && <span className="mt-2 flex gap-2">
+                    <button type="button" onClick={() => onEditPurchase(purchase)} className="rounded border border-white/10 px-2 py-1 text-[11px] text-slate-300 hover:bg-white/10">Editar</button>
+                    <button type="button" disabled={deletingTransactionId === purchase._id} onClick={() => onDeletePurchase(purchase)} className="rounded border border-red-400/20 px-2 py-1 text-[11px] text-red-300 hover:bg-red-400/10 disabled:opacity-50">{deletingTransactionId === purchase._id ? "Excluindo..." : "Excluir"}</button>
+                  </span>}
+                </span>
+                <span className="shrink-0">{currency.format(purchase.amount / 100)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="mt-3 flex items-center justify-between border-t border-white/10 pt-3">
+          <span className="text-sm text-slate-300">Total da fatura</span>
+          <strong className="text-lg text-white">{currency.format(invoice.total / 100)}</strong>
+        </div>
+        <button type="button" onClick={() => onSetPaid(invoice)} className="mt-4 rounded-lg border border-emerald-400/20 bg-emerald-400/[0.04] px-3 py-2 text-xs font-medium text-emerald-300 transition hover:bg-emerald-400/10">
+          {invoice.status === "paid" ? "Reabrir fatura" : "Marcar fatura como paga"}
+        </button>
+      </div>
+    </details>
+  );
+}
+
 function summarizeCachedTransactions(transactions: Transaction[], month: string, cachedOpeningBalance?: number): Balance {
   const effectiveDate = (item: Transaction) => item.dueDate ?? item.transactionDate;
   const period = transactions.filter((item) => {
-    if (item.status === "cancelled") return false;
+    if (item.status === "cancelled" || item.creditCardId) return false;
     return effectiveDate(item).slice(0, 7) === month;
   });
   const signedAmount = (item: Transaction) => item.type === "income" ? item.amount : -item.amount;
   const historicalPaid = transactions.filter((item) =>
-    item.status === "paid" && effectiveDate(item).slice(0, 7) < month,
+    !item.creditCardId && item.status === "paid" && effectiveDate(item).slice(0, 7) < month,
   );
   const historicalCashFlow = cachedOpeningBalance ?? historicalPaid.reduce((sum, item) => sum + signedAmount(item), 0);
   const paidPeriod = period.filter((item) => item.status === "paid");
@@ -119,12 +223,16 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   const [workspaceId, setWorkspaceId] = useState("");
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [creditCards, setCreditCards] = useState<CreditCard[]>([]);
+  const [invoices, setInvoices] = useState<CardInvoice[]>([]);
   const [balance, setBalance] = useState<Balance | null>(null);
   const [offlineMode, setOfflineMode] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [addOptionsOpen, setAddOptionsOpen] = useState(false);
   const [activeCreateForm, setActiveCreateForm] = useState<"transaction" | "installment" | "recurring" | "balance" | null>(null);
   const [transactionType, setTransactionType] = useState<"income" | "expense" | "investment">("expense");
+  const [transactionCardId, setTransactionCardId] = useState("");
+  const [repeatTransaction, setRepeatTransaction] = useState(false);
   const [recurringType, setRecurringType] = useState<"income" | "expense" | "investment">("expense");
   const [editType, setEditType] = useState<Transaction["type"]>("expense");
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
@@ -157,18 +265,24 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   const loadFinance = useCallback(async (id: string, selectedMonth: string) => {
     const requestId = ++financeLoadRequest.current;
     try {
-      const [transactionResponse, balanceResponse, categoryResponse] = await Promise.all([
+      const [transactionResponse, balanceResponse, categoryResponse, cardResponse, invoiceResponse] = await Promise.all([
         fetch(`/api/transactions?workspaceId=${encodeURIComponent(id)}`),
         fetch(`/api/balances?workspaceId=${encodeURIComponent(id)}&year=${selectedMonth.slice(0, 4)}&month=${Number(selectedMonth.slice(5, 7))}`),
         fetch(`/api/categories?workspaceId=${encodeURIComponent(id)}`),
+        fetch(`/api/cards?workspaceId=${encodeURIComponent(id)}`),
+        fetch(`/api/cards/invoices?workspaceId=${encodeURIComponent(id)}&year=${selectedMonth.slice(0, 4)}&month=${Number(selectedMonth.slice(5, 7))}`),
       ]);
       const transactionData = await responseJson(transactionResponse);
       const balanceData = await responseJson(balanceResponse);
       const categoryData = await responseJson(categoryResponse);
+      const cardData = await responseJson(cardResponse);
+      const invoiceData = await responseJson(invoiceResponse);
       if (requestId !== financeLoadRequest.current) return;
       if (!transactionResponse.ok) throw new Error(typeof transactionData.error === "string" ? transactionData.error : "Erro ao carregar lançamentos");
       if (!balanceResponse.ok) throw new Error(typeof balanceData.error === "string" ? balanceData.error : "Erro ao carregar saldo");
       if (!categoryResponse.ok) throw new Error(typeof categoryData.error === "string" ? categoryData.error : "Erro ao carregar categorias");
+      if (!cardResponse.ok) throw new Error(typeof cardData.error === "string" ? cardData.error : "Erro ao carregar cartões");
+      if (!invoiceResponse.ok) throw new Error(typeof invoiceData.error === "string" ? invoiceData.error : "Erro ao carregar faturas");
       const loadedTransactions = transactionData as unknown as Array<Transaction & { _id: string; updatedAt?: string }>;
       const loadedCategories = categoryData as unknown as Array<Category>;
       const loadedBalance = balanceData as unknown as Balance;
@@ -180,6 +294,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
         amount: item.amount,
         type: item.type,
         categoryId: item.categoryId,
+        creditCardId: item.creditCardId,
         status: item.status,
         transactionDate: item.transactionDate,
         dueDate: item.dueDate,
@@ -198,6 +313,8 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       setTransactions(loadedTransactions);
       setBalance(loadedBalance);
       setCategories(loadedCategories);
+      setCreditCards(cardData as unknown as CreditCard[]);
+      setInvoices(invoiceData as unknown as CardInvoice[]);
       setOfflineMode(false);
     } catch (cause) {
       if (requestId !== financeLoadRequest.current) return;
@@ -210,10 +327,13 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
         _id: item.id,
       }));
       setTransactions(localTransactions);
+      setCreditCards([]);
+      setInvoices([]);
       setCategories((await getCachedCategories(id)).map((item) => ({ _id: item.id, name: item.name, type: item.type })));
       setBalance(summarizeCachedTransactions(localTransactions, selectedMonth, cachedBalance?.openingBalance));
       setOfflineMode(true);
-      setError("Offline: exibindo dados salvos. Ajustes manuais de saldo não estão disponíveis sem conexão.");
+      const hasCardCharges = localTransactions.some((item) => item.creditCardId);
+      setError(`Offline: exibindo dados salvos. ${hasCardCharges ? "Faturas não são recalculadas sem conexão. " : ""}Ajustes manuais de saldo não estão disponíveis sem conexão.`);
     }
   }, []);
 
@@ -308,7 +428,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
 
   const monthTransactions = useMemo(() => {
     return transactions.filter((item) => {
-      if (item.status === "cancelled") return false;
+      if (item.status === "cancelled" || item.creditCardId) return false;
       const date = item.dueDate ?? item.transactionDate;
       return date.slice(0, 7) === month;
     });
@@ -318,6 +438,21 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     () => [...monthTransactions].sort((a, b) => (b.dueDate ?? b.transactionDate).localeCompare(a.dueDate ?? a.transactionDate)),
     [monthTransactions],
   );
+  const monthlyEntries = useMemo<MonthlyEntry[]>(() => [
+    ...recentTransactions.map((transaction) => ({ kind: "transaction" as const, transaction })),
+    ...invoices.map((invoice) => ({ kind: "invoice" as const, invoice })),
+  ].sort((a, b) => {
+    const priority = (entry: MonthlyEntry) => {
+      if (entry.kind === "invoice") return 0;
+      if (entry.transaction.type === "expense") return 1;
+      if (entry.transaction.type === "investment") return 2;
+      return 3;
+    };
+    const groupOrder = priority(a) - priority(b);
+    if (groupOrder !== 0) return groupOrder;
+    const dateOf = (entry: MonthlyEntry) => entry.kind === "invoice" ? entry.invoice.dueDate : entry.transaction.dueDate ?? entry.transaction.transactionDate;
+    return dateOf(b).localeCompare(dateOf(a));
+  }), [invoices, recentTransactions]);
 
   async function createTransaction(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -331,10 +466,12 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     const transactionDate = new Date(`${String(values.get("date"))}T12:00:00.000Z`).toISOString();
     const description = String(values.get("description") ?? "");
     const details = String(values.get("details") ?? "").trim() || undefined;
-    const amount = Math.round(Number(values.get("amount")) * 100);
+    const amount = parseBRLToCents(values.get("amount"));
     const type = String(values.get("type")) as Transaction["type"];
     const categoryId = String(values.get("categoryId") ?? "") || undefined;
-    const status = String(values.get("status")) as Transaction["status"];
+    const creditCardId = String(values.get("creditCardId") ?? "") || undefined;
+    const isRecurring = values.get("recurring") === "on";
+    const status = (creditCardId || isRecurring ? "pending" : String(values.get("status"))) as Transaction["status"];
     const paidAt = status === "paid" ? new Date().toISOString() : undefined;
     const localTransaction: LocalTransaction = {
       id,
@@ -344,6 +481,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       amount,
       type,
       categoryId,
+      creditCardId,
       status,
       transactionDate,
       dueDate: transactionDate,
@@ -353,18 +491,47 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     };
 
     async function queueLocally() {
+      if (creditCardId || isRecurring) throw new Error("Conecte-se à internet para criar uma recorrência ou registrar compras no cartão.");
       await saveOfflineTransaction(localTransaction, operationId);
       setTransactions((current) => [...current, { ...localTransaction, _id: id }]);
       setBalance(await summarizeWorkspaceCache(workspaceId, month));
       setOfflineMode(true);
       setMessage("Salvo neste dispositivo. Será sincronizado quando a conexão voltar.");
       form.reset();
+      setTransactionCardId("");
       setActiveCreateForm(null);
     }
 
     try {
       if (!navigator.onLine) {
         await queueLocally();
+        return;
+      }
+      if (isRecurring) {
+        const response = await fetch("/api/recurring", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            workspaceId,
+            description,
+            details,
+            amount,
+            type,
+            categoryId,
+            creditCardId,
+            frequency: "monthly",
+            startDate: transactionDate,
+            occurrenceCount: Number(values.get("occurrenceCount")),
+          }),
+        });
+        const data = await responseJson(response);
+        if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível criar a recorrência");
+        form.reset();
+        setTransactionCardId("");
+        setRepeatTransaction(false);
+        setActiveCreateForm(null);
+        setMessage(`${String(data.transactionsCreated)} lançamentos mensais criados.`);
+        await loadFinance(workspaceId, month);
         return;
       }
       let response: Response;
@@ -381,6 +548,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
             amount,
             type,
             categoryId,
+            creditCardId,
             transactionDate,
             dueDate: transactionDate,
             paidAt,
@@ -397,6 +565,8 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       const data = await responseJson(response);
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível salvar o lançamento");
       form.reset();
+      setTransactionCardId("");
+      setRepeatTransaction(false);
       setActiveCreateForm(null);
       setMessage("Lançamento salvo.");
       await loadFinance(workspaceId, month);
@@ -467,12 +637,13 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     const patch = {
       description: String(values.get("description") ?? "").trim(),
       details: String(values.get("details") ?? "").trim(),
-      amount: Math.round(Number(values.get("amount")) * 100),
+      amount: parseBRLToCents(values.get("amount")),
       type: String(values.get("type")) as Transaction["type"],
       categoryId: String(values.get("categoryId") ?? "") || null,
+      creditCardId: String(values.get("creditCardId") ?? "") || null,
       transactionDate: new Date(`${String(values.get("date"))}T12:00:00.000Z`).toISOString(),
       dueDate: new Date(`${String(values.get("date"))}T12:00:00.000Z`).toISOString(),
-      status: String(values.get("status")) as Transaction["status"],
+      status: (editingTransaction.creditCardId ? "pending" : String(values.get("status"))) as Transaction["status"],
       ...(values.get("status") === "paid" && editingTransaction.status !== "paid" ? { paidAt: new Date().toISOString() } : {}),
     };
 
@@ -481,7 +652,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
         const existing = (await getCachedTransactions(workspaceId)).find((transaction) => transaction.id === editingTransaction._id);
         if (!existing) throw new Error("Este lançamento não está salvo localmente para edição offline.");
         await saveOfflineUpdate(existing, editingTransaction.version, patch);
-        setTransactions((current) => current.map((transaction) => transaction._id === editingTransaction._id ? { ...transaction, ...patch, categoryId: patch.categoryId ?? undefined } : transaction));
+        setTransactions((current) => current.map((transaction) => transaction._id === editingTransaction._id ? { ...transaction, ...patch, categoryId: patch.categoryId ?? undefined, creditCardId: patch.creditCardId ?? undefined } : transaction));
         setBalance(await summarizeWorkspaceCache(workspaceId, month));
         setOfflineMode(true);
         setMessage("Alteração salva neste dispositivo e aguardando sincronização.");
@@ -503,7 +674,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
           const existing = (await getCachedTransactions(workspaceId)).find((transaction) => transaction.id === editingTransaction._id);
           if (!existing) throw new Error("Este lançamento não está salvo localmente para edição offline.");
           await saveOfflineUpdate(existing, editingTransaction.version, patch);
-          setTransactions((current) => current.map((transaction) => transaction._id === editingTransaction._id ? { ...transaction, ...patch, categoryId: patch.categoryId ?? undefined } : transaction));
+          setTransactions((current) => current.map((transaction) => transaction._id === editingTransaction._id ? { ...transaction, ...patch, categoryId: patch.categoryId ?? undefined, creditCardId: patch.creditCardId ?? undefined } : transaction));
           setBalance(await summarizeWorkspaceCache(workspaceId, month));
           setOfflineMode(true);
           setMessage("Alteração salva neste dispositivo e aguardando sincronização.");
@@ -580,14 +751,16 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       workspaceId,
       description: String(values.get("description") ?? ""),
       details: String(values.get("details") ?? "").trim() || undefined,
-      totalAmount: Math.round(Number(values.get("totalAmount")) * 100),
+      totalAmount: parseBRLToCents(values.get("totalAmount")),
       totalInstallments: Number(values.get("totalInstallments")),
       purchaseDate: new Date(`${String(values.get("purchaseDate"))}T12:00:00.000Z`).toISOString(),
       firstDueDate: new Date(`${String(values.get("firstDueDate"))}T12:00:00.000Z`).toISOString(),
       categoryId: String(values.get("categoryId") ?? "") || undefined,
+      creditCardId: String(values.get("creditCardId") ?? "") || undefined,
     };
 
     async function queueLocally() {
+      if (input.creditCardId) throw new Error("Conecte-se à internet para registrar parcelamentos no cartão e atualizar as faturas.");
       const saved = await saveOfflineInstallments(input, groupId, operationId);
       setTransactions((current) => [...current, ...saved.transactions.map((transaction) => ({ ...transaction, _id: transaction.id }))]);
       setBalance(await summarizeWorkspaceCache(workspaceId, month));
@@ -644,9 +817,10 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
           workspaceId,
           description: String(values.get("description") ?? ""),
           details: String(values.get("details") ?? "").trim() || undefined,
-          amount: Math.round(Number(values.get("amount")) * 100),
+          amount: parseBRLToCents(values.get("amount")),
           type: values.get("type"),
           categoryId: String(values.get("categoryId") ?? "") || undefined,
+          creditCardId: String(values.get("creditCardId") ?? "") || undefined,
           frequency: values.get("frequency"),
           startDate: new Date(`${String(values.get("startDate"))}T12:00:00.000Z`).toISOString(),
           occurrenceCount: Number(values.get("occurrenceCount")),
@@ -666,6 +840,28 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     }
   }
 
+  async function updateInvoiceStatus(invoice: CardInvoice) {
+    setError("");
+    try {
+      const response = await fetch("/api/cards/invoices", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspaceId,
+          cardId: invoice.cardId,
+          periodEnd: dateInputValue(invoice.periodEnd),
+          status: invoice.status === "paid" ? "pending" : "paid",
+        }),
+      });
+      const data = await responseJson(response);
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível atualizar a fatura");
+      setMessage(invoice.status === "paid" ? "Fatura reaberta." : "Fatura marcada como paga.");
+      await loadFinance(workspaceId, month);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Erro ao atualizar fatura");
+    }
+  }
+
   async function saveBalanceAdjustment(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -681,7 +877,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
           workspaceId,
           year: Number(month.slice(0, 4)),
           month: Number(month.slice(5, 7)),
-          amount: Math.round(Number(values.get("amount")) * 100),
+          amount: parseBRLToCents(values.get("amount")),
           baseVersion: balance?.balanceVersion ?? 0,
         }),
       });
@@ -720,6 +916,8 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   }
 
   function selectWorkspace(nextWorkspaceId: string) {
+    setTransactionCardId("");
+    setRepeatTransaction(false);
     setWorkspaceId(nextWorkspaceId);
     window.localStorage.setItem("active-workspace", nextWorkspaceId);
     setLoading(true);
@@ -772,6 +970,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
           )}
           <a href="/dashboard" onClick={() => setMobileMenuOpen(false)} aria-current={view === "dashboard" ? "page" : undefined} className={`text-sm hover:text-white ${view === "dashboard" ? "text-emerald-400" : "text-slate-400"}`}>Dashboard</a>
           <a href="/transactions" onClick={() => setMobileMenuOpen(false)} aria-current={view === "transactions" ? "page" : undefined} className={`text-sm hover:text-white ${view === "transactions" ? "text-emerald-400" : "text-slate-400"}`}>Lançamentos</a>
+          <a href="/cards" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Cartões</a>
           <a href="/budgets" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Orçamentos</a>
           <a href="/workspaces" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Workspaces</a>
           <a href="/categories" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Categorias</a>
@@ -877,7 +1076,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                     </div>
                     <form onSubmit={saveBalanceAdjustment} className="mt-4 flex flex-wrap items-end gap-3">
                       <label className="grid gap-2 text-sm text-slate-300">Ajuste de saldo do mês (R$)
-                        <input name="amount" required type="number" step="0.01" placeholder="Ex.: 250,00 ou -50,00" className="min-w-0 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-white" />
+                        <CurrencyInput name="amount" required allowNegative aria-label="Ajuste de saldo em reais" placeholder="0,00" />
                       </label>
                       <button disabled={saving || offlineMode} className="rounded-lg border border-white/10 px-4 py-2.5 text-sm font-medium hover:bg-white/10 disabled:opacity-60">{saving ? "Salvando..." : "Registrar ajuste"}</button>
                       <p className="max-w-md text-xs text-slate-500">Apenas administradores podem registrar ajustes. O valor fica separado das receitas e despesas{offlineMode ? " e exige conexão." : "."}</p>
@@ -894,18 +1093,26 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                     <form onSubmit={createTransaction} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                     <input name="description" required minLength={2} placeholder="Descrição" aria-label="Descrição" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <textarea name="details" maxLength={2000} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-5" />
-                    <input name="amount" required type="number" min="0.01" step="0.01" placeholder="Valor (R$)" aria-label="Valor em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
-                    <select name="type" aria-label="Tipo" value={transactionType} onChange={(event) => setTransactionType(event.target.value as "income" | "expense" | "investment")} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                    <CurrencyInput name="amount" required placeholder="0,00" aria-label="Valor em reais" />
+                    <select name="type" aria-label="Tipo" value={transactionType} onChange={(event) => { setTransactionType(event.target.value as "income" | "expense" | "investment"); setTransactionCardId(""); setRepeatTransaction(false); }} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
                     </select>
                     <select name="categoryId" aria-label="Categoria" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="">Sem categoria</option>
                       {categories.filter((category) => category.type === transactionType).map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
                     </select>
-                    <input name="date" required type="date" defaultValue={`${month}-01`} aria-label="Data de vencimento" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
-                    <select name="status" aria-label="Status" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                    {transactionType === "expense" && creditCards.length > 0 && <select name="creditCardId" aria-label="Cartão de crédito" value={transactionCardId} onChange={(event) => setTransactionCardId(event.target.value)} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="">Sem cartão de crédito</option>{creditCards.map((card) => <option key={card._id} value={card._id}>{card.name}</option>)}
+                    </select>}
+                    <label className="grid gap-1 text-xs text-slate-400">{transactionType === "expense" && transactionCardId ? "Data da compra" : "Data de vencimento"}<input name="date" required type="date" defaultValue={`${month}-01`} aria-label={transactionType === "expense" && transactionCardId ? "Data da compra" : "Data de vencimento"} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
+                    {transactionType === "expense" && transactionCardId ? <p className="rounded-lg bg-sky-400/5 px-3 py-2.5 text-sm text-sky-200">Esta despesa será cobrada na fatura do cartão.</p> : !repeatTransaction && <select name="status" aria-label="Status" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="pending">Pendente</option><option value="paid">{transactionType === "income" ? "Recebido" : "Pago"}</option>
-                    </select>
+                    </select>}
+                    {transactionType === "expense" && <label className="flex items-center gap-2 rounded-lg border border-white/10 px-3 py-2.5 text-sm text-slate-300">
+                      <input name="recurring" type="checkbox" checked={repeatTransaction} onChange={(event) => setRepeatTransaction(event.target.checked)} className="accent-emerald-400" />
+                      Repetir mensalmente
+                    </label>}
+                    {transactionType === "expense" && repeatTransaction && <label className="grid gap-1 text-xs text-slate-400">Quantidade de meses<input name="occurrenceCount" required type="number" min="2" max="120" defaultValue="12" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>}
                     <button disabled={saving} className="rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-emerald-950 disabled:opacity-60 sm:col-span-2 lg:col-span-5">{saving ? "Salvando..." : "Salvar lançamento"}</button>
                     </form>
                   </section>
@@ -920,13 +1127,16 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                     <form onSubmit={createInstallments} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <input name="description" required minLength={2} placeholder="Descrição da compra" aria-label="Descrição da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <textarea name="details" maxLength={2000} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais da compra" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-4" />
-                    <input name="totalAmount" required type="number" min="0.01" step="0.01" placeholder="Valor total (R$)" aria-label="Valor total em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <CurrencyInput name="totalAmount" required placeholder="0,00" aria-label="Valor total em reais" />
                     <input name="totalInstallments" required type="number" min="2" max="120" step="1" placeholder="Número de parcelas" aria-label="Número de parcelas" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <input name="purchaseDate" required type="date" aria-label="Data da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <select name="categoryId" aria-label="Categoria" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="">Sem categoria</option>
                       {categories.filter((category) => category.type === "expense").map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
                     </select>
+                    {creditCards.length > 0 && <select name="creditCardId" aria-label="Cartão de crédito" defaultValue="" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="">Sem cartão de crédito</option>{creditCards.map((card) => <option key={card._id} value={card._id}>{card.name}</option>)}
+                    </select>}
                     <label className="grid gap-1 text-xs text-slate-400 sm:col-span-2">Vencimento da primeira parcela<input name="firstDueDate" required type="date" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
                     <button disabled={installmentSaving} className="rounded-lg border border-emerald-500/40 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-60 lg:col-span-2">{installmentSaving ? "Gerando parcelas..." : "Gerar parcelas"}</button>
                     </form>
@@ -943,7 +1153,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                     <form onSubmit={createRecurring} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <input name="description" required minLength={2} placeholder="Descrição" aria-label="Descrição recorrente" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <textarea name="details" maxLength={2000} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais da recorrência" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-4" />
-                    <input name="amount" required type="number" min="0.01" step="0.01" placeholder="Valor por ocorrência (R$)" aria-label="Valor por ocorrência" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <CurrencyInput name="amount" required placeholder="0,00" aria-label="Valor por ocorrência" />
                     <select name="type" value={recurringType} onChange={(event) => setRecurringType(event.target.value as typeof recurringType)} aria-label="Tipo da recorrência" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
                     </select>
@@ -954,6 +1164,9 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                       <option value="">Sem categoria</option>
                       {categories.filter((category) => category.type === recurringType).map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
                     </select>
+                    {recurringType === "expense" && creditCards.length > 0 && <select name="creditCardId" aria-label="Cartão de crédito da recorrência" defaultValue="" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                      <option value="">Sem cartão de crédito</option>{creditCards.map((card) => <option key={card._id} value={card._id}>{card.name}</option>)}
+                    </select>}
                     <label className="grid gap-1 text-xs text-slate-400">Primeiro lançamento<input name="startDate" required type="date" defaultValue={`${month}-01`} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
                     <label className="grid gap-1 text-xs text-slate-400">Quantidade de ocorrências<input name="occurrenceCount" required type="number" min="2" max="120" defaultValue="12" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
                     <button disabled={recurringSaving} className="rounded-lg border border-emerald-500/40 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-60">{recurringSaving ? "Criando..." : "Criar recorrência"}</button>
@@ -972,17 +1185,20 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                 <form key={editingTransaction._id} onSubmit={updateTransaction} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <input name="description" required minLength={2} defaultValue={editingTransaction.description.replace(/ \(\d+\/\d+\)$/, "")} aria-label="Descrição" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                   <textarea name="details" maxLength={2000} defaultValue={editingTransaction.details ?? ""} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-4" />
-                  <input name="amount" required type="number" min="0.01" step="0.01" defaultValue={(editingTransaction.amount / 100).toFixed(2)} aria-label="Valor em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                  <CurrencyInput name="amount" required defaultCents={editingTransaction.amount} placeholder="0,00" aria-label="Valor em reais" />
                   <select name="type" value={editType} onChange={(event) => setEditType(event.target.value as Transaction["type"])} aria-label="Tipo" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                     <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
                   </select>
                   <select name="categoryId" defaultValue={editingTransaction.categoryId ?? ""} aria-label="Categoria" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                     <option value="">Sem categoria</option>{categories.filter((category) => category.type === editType).map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
                   </select>
-                  <input name="date" type="date" required defaultValue={dateInputValue(editingTransaction.dueDate ?? editingTransaction.transactionDate)} aria-label="Data de vencimento" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
-                  <select name="status" defaultValue={editingTransaction.status} aria-label="Status" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                  {editType === "expense" && <select name="creditCardId" defaultValue={editingTransaction.creditCardId ?? ""} aria-label="Cartão de crédito" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                    <option value="">Sem cartão de crédito</option>{creditCards.map((card) => <option key={card._id} value={card._id}>{card.name}</option>)}
+                  </select>}
+                  <label className="grid gap-1 text-xs text-slate-400">{editingTransaction.creditCardId ? "Data da compra" : "Data de vencimento"}<input name="date" type="date" required defaultValue={dateInputValue(editingTransaction.dueDate ?? editingTransaction.transactionDate)} aria-label={editingTransaction.creditCardId ? "Data da compra" : "Data de vencimento"} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
+                  {editingTransaction.creditCardId ? <p className="rounded-lg bg-sky-400/5 px-3 py-2.5 text-sm text-sky-200">A quitação desta compra é controlada pela fatura.</p> : <select name="status" defaultValue={editingTransaction.status} aria-label="Status" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                     <option value="pending">Pendente</option><option value="paid">{editType === "income" ? "Recebido" : "Pago"}</option><option value="cancelled">Cancelado</option>
-                  </select>
+                  </select>}
                   <button disabled={saving} className="rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-emerald-950 disabled:opacity-60 lg:col-span-2">{saving ? "Salvando..." : "Salvar alterações"}</button>
                 </form>
               </section>
@@ -993,11 +1209,24 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                 <h2 className="font-semibold">{view === "dashboard" ? "Movimentações do mês" : `Lançamentos de ${monthLabel}`}</h2>
                 {view === "dashboard" && <a href="/transactions" className="text-sm text-emerald-400">Ver lançamentos</a>}
               </div>
-              {loading ? <p className="rounded-2xl border border-white/10 bg-white/5 px-5 py-8 text-sm text-slate-400">Carregando...</p> : recentTransactions.length === 0 ? (
+              {loading ? <p className="rounded-2xl border border-white/10 bg-white/5 px-5 py-8 text-sm text-slate-400">Carregando...</p> : monthlyEntries.length === 0 ? (
                 <p className="rounded-2xl border border-white/10 bg-white/5 px-5 py-8 text-sm text-slate-400">Nenhum lançamento neste mês.</p>
               ) : (
                 <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
-                  {(view === "dashboard" ? recentTransactions.slice(0, 6) : recentTransactions).map((item) => (
+                  {(view === "dashboard" ? monthlyEntries.slice(0, 6) : monthlyEntries).map((entry) => {
+                    if (entry.kind === "invoice") {
+                      return <CardInvoiceEntry
+                        key={entry.invoice.id}
+                        invoice={entry.invoice}
+                        view={view}
+                        onSetPaid={(invoice) => void updateInvoiceStatus(invoice)}
+                        onEditPurchase={(purchase) => { setEditingTransaction(purchase); setEditType(purchase.type); }}
+                        onDeletePurchase={(purchase) => void deleteTransaction(purchase)}
+                        deletingTransactionId={deletingTransactionId}
+                      />;
+                    }
+                    const item = entry.transaction;
+                    return (
                     <details key={item._id} className={`group min-w-0 rounded-2xl border border-white/10 bg-white/[0.04] transition-colors hover:border-white/20 hover:bg-white/[0.06] ${item.status === "cancelled" ? "opacity-65" : ""}`}>
                       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400 sm:p-5 [&::-webkit-details-marker]:hidden">
                         <div className="flex min-w-0 items-center gap-3">
@@ -1073,7 +1302,8 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                         )}
                       </div>
                     </details>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </section>
