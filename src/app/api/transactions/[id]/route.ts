@@ -9,6 +9,7 @@ const schema = z.object({
   workspaceId: z.string().min(1),
   baseVersion: z.number().int().nonnegative(),
   description: z.string().trim().min(2).optional(),
+  details: z.string().max(2000).optional(),
   amount: z.number().int().positive().optional(),
   type: z.enum(["income", "expense", "investment"]).optional(),
   categoryId: z.string().regex(/^[a-f\d]{24}$/i).nullable().optional(),
@@ -36,7 +37,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   }
   try {
     await connectToDatabase();
-    const current = await Transaction.findOne({ _id: id, workspaceId: body.workspaceId });
+    const current = await Transaction.findOne({ _id: id, workspaceId: body.workspaceId, deletedAt: { $exists: false } });
     if (!current) return NextResponse.json({ error: "Lançamento não encontrado" }, { status: 404 });
     if (body.baseVersion !== current.version) return NextResponse.json({ error: "Conflito de versão", server: current }, { status: 409 });
     const nextType = body.type ?? current.type;
@@ -48,6 +49,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const update: Record<string, unknown> = { updatedBy: access.session.user!.id, version: current.version + 1 };
     const unset: Record<string, 1> = {};
     if (body.description !== undefined) update.description = body.description;
+    if (body.details !== undefined) update.details = body.details;
     if (body.amount !== undefined) update.amount = body.amount;
     if (body.type !== undefined) update.type = body.type;
     if (body.status !== undefined) update.status = body.status;
@@ -63,12 +65,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const query: { $set: Record<string, unknown>; $unset?: Record<string, 1> } = { $set: update };
     if (Object.keys(unset).length > 0) query.$unset = unset;
     const transaction = await Transaction.findOneAndUpdate(
-      { _id: id, workspaceId: body.workspaceId, version: body.baseVersion },
+      { _id: id, workspaceId: body.workspaceId, version: body.baseVersion, deletedAt: { $exists: false } },
       query,
       { new: true, runValidators: true },
     );
     if (!transaction) {
-      const latest = await Transaction.findOne({ _id: id, workspaceId: body.workspaceId });
+      const latest = await Transaction.findOne({ _id: id, workspaceId: body.workspaceId, deletedAt: { $exists: false } });
       return NextResponse.json({ error: "Conflito de versão", server: latest }, { status: 409 });
     }
     await AuditLog.create({ workspaceId: body.workspaceId, userId: access.session.user!.id, entity: "transaction", entityId: id, action: "update", previousData: previous, newData: transaction?.toObject() });
@@ -76,5 +78,65 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   } catch (error) {
     console.error("Falha ao atualizar lançamento:", error);
     return NextResponse.json({ error: "Erro interno ao atualizar o lançamento" }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  let json: unknown;
+  try {
+    json = await request.json();
+  } catch {
+    return NextResponse.json({ error: "Corpo da requisição inválido" }, { status: 400 });
+  }
+  const schema = z.object({
+    workspaceId: z.string().min(1),
+    baseVersion: z.number().int().nonnegative(),
+  }).strict();
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
+  const access = await requireWorkspace(parsed.data.workspaceId, ["admin"]);
+  if ("error" in access) return NextResponse.json({ error: access.error }, { status: access.status });
+
+  try {
+    await connectToDatabase();
+    const current = await Transaction.findOne({ _id: id, workspaceId: parsed.data.workspaceId, deletedAt: { $exists: false } });
+    if (!current) return NextResponse.json({ error: "Lançamento não encontrado" }, { status: 404 });
+    if (current.version !== parsed.data.baseVersion) {
+      return NextResponse.json({ error: "Conflito de versão", server: current }, { status: 409 });
+    }
+
+    const deleted = await Transaction.findOneAndUpdate(
+      {
+      _id: id,
+      workspaceId: parsed.data.workspaceId,
+      version: parsed.data.baseVersion,
+      deletedAt: { $exists: false },
+      },
+      {
+        $set: { deletedAt: new Date(), deletedBy: access.session.user!.id, updatedBy: access.session.user!.id },
+        $inc: { version: 1 },
+      },
+      { new: true },
+    );
+    if (!deleted) {
+      const latest = await Transaction.findOne({ _id: id, workspaceId: parsed.data.workspaceId });
+      return NextResponse.json(
+        latest ? { error: "Conflito de versão", server: latest } : { error: "Lançamento não encontrado" },
+        { status: latest ? 409 : 404 },
+      );
+    }
+    await AuditLog.create({
+      workspaceId: parsed.data.workspaceId,
+      userId: access.session.user!.id,
+      entity: "transaction",
+      entityId: id,
+      action: "delete",
+      previousData: current.toObject(),
+    });
+    return NextResponse.json({ success: true });
+  } catch (error) {
+    console.error("Falha ao excluir lançamento:", error);
+    return NextResponse.json({ error: "Erro interno ao excluir o lançamento" }, { status: 500 });
   }
 }

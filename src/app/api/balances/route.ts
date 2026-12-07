@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   const start = new Date(year, month - 1, 1);
   const end = new Date(year, month, 1);
   const [allTransactions, balances] = await Promise.all([
-    Transaction.find({ workspaceId, status: { $ne: "cancelled" } }).lean(),
+    Transaction.find({ workspaceId, status: { $ne: "cancelled" }, deletedAt: { $exists: false } }).lean(),
     MonthlyBalance.find({ workspaceId, year: { $lte: year } }).lean(),
   ]);
   const inPeriod = (date: Date) => date >= start && date < end;

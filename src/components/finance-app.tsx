@@ -9,6 +9,7 @@ import {
   getCachedCategories,
   getCachedTransactions,
   saveOfflineInstallments,
+  saveOfflineDelete,
   saveOfflineTransaction,
   saveOfflineUpdate,
 } from "@/infrastructure/offline/sync-queue";
@@ -19,6 +20,7 @@ type Category = { _id: string; name: string; type: "income" | "expense" | "inves
 type Transaction = {
   _id: string;
   description: string;
+  details?: string;
   amount: number;
   type: "income" | "expense" | "investment";
   categoryId?: string;
@@ -89,10 +91,13 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   const [balance, setBalance] = useState<Balance | null>(null);
   const [offlineMode, setOfflineMode] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [addOptionsOpen, setAddOptionsOpen] = useState(false);
+  const [activeCreateForm, setActiveCreateForm] = useState<"transaction" | "installment" | "recurring" | "balance" | null>(null);
   const [transactionType, setTransactionType] = useState<"income" | "expense" | "investment">("expense");
   const [recurringType, setRecurringType] = useState<"income" | "expense" | "investment">("expense");
   const [editType, setEditType] = useState<Transaction["type"]>("expense");
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const editSectionRef = useRef<HTMLElement | null>(null);
   const [month, setMonth] = useState(() => {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -100,10 +105,22 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   const initialMonth = useRef(month);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deletingTransactionId, setDeletingTransactionId] = useState("");
   const [installmentSaving, setInstallmentSaving] = useState(false);
   const [recurringSaving, setRecurringSaving] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    if (!message) return;
+    const timeoutId = window.setTimeout(() => setMessage(""), 3000);
+    return () => window.clearTimeout(timeoutId);
+  }, [message]);
+
+  useEffect(() => {
+    if (!editingTransaction) return;
+    editSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, [editingTransaction]);
 
   const loadFinance = useCallback(async (id: string, selectedMonth: string) => {
     try {
@@ -124,6 +141,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
         id: item._id,
         workspaceId: id,
         description: item.description,
+        details: item.details,
         amount: item.amount,
         type: item.type,
         categoryId: item.categoryId,
@@ -133,7 +151,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
         paidAt: item.paidAt,
         version: item.version,
         updatedAt: item.updatedAt ?? new Date().toISOString(),
-      })));
+      })), id);
       await cacheCategories(loadedCategories.map((item) => ({ id: item._id, workspaceId: id, name: item.name, type: item.type })));
       setTransactions(loadedTransactions);
       setBalance(balanceData as unknown as Balance);
@@ -252,6 +270,13 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     });
   }, [month, transactions]);
 
+  const pendingReceivables = monthTransactions
+    .filter((item) => item.status === "pending" && item.type === "income")
+    .reduce((sum, item) => sum + item.amount, 0);
+  const pendingPayables = monthTransactions
+    .filter((item) => item.status === "pending" && item.type === "expense")
+    .reduce((sum, item) => sum + item.amount, 0);
+
   const recentTransactions = useMemo(
     () => [...monthTransactions].sort((a, b) => (b.dueDate ?? b.transactionDate).localeCompare(a.dueDate ?? a.transactionDate)),
     [monthTransactions],
@@ -268,6 +293,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     const operationId = crypto.randomUUID();
     const transactionDate = new Date(`${String(values.get("date"))}T12:00:00.000Z`).toISOString();
     const description = String(values.get("description") ?? "");
+    const details = String(values.get("details") ?? "").trim() || undefined;
     const amount = Math.round(Number(values.get("amount")) * 100);
     const type = String(values.get("type")) as Transaction["type"];
     const categoryId = String(values.get("categoryId") ?? "") || undefined;
@@ -277,6 +303,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       id,
       workspaceId,
       description,
+      details,
       amount,
       type,
       categoryId,
@@ -294,6 +321,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       setOfflineMode(true);
       setMessage("Salvo neste dispositivo. Será sincronizado quando a conexão voltar.");
       form.reset();
+      setActiveCreateForm(null);
     }
 
     try {
@@ -311,6 +339,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
             operationId,
           workspaceId,
             description,
+            details,
             amount,
             type,
             categoryId,
@@ -330,6 +359,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       const data = await responseJson(response);
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível salvar o lançamento");
       form.reset();
+      setActiveCreateForm(null);
       setMessage("Lançamento salvo.");
       await loadFinance(workspaceId, month);
     } catch (cause) {
@@ -398,6 +428,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     setMessage("");
     const patch = {
       description: String(values.get("description") ?? "").trim(),
+      details: String(values.get("details") ?? "").trim(),
       amount: Math.round(Number(values.get("amount")) * 100),
       type: String(values.get("type")) as Transaction["type"],
       categoryId: String(values.get("categoryId") ?? "") || null,
@@ -450,6 +481,60 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     }
   }
 
+  async function deleteTransaction(item: Transaction) {
+    if (!window.confirm(`Mover o lançamento "${item.description}" para a lixeira? Você poderá restaurá-lo em Minha conta.`)) return;
+    setDeletingTransactionId(item._id);
+    setError("");
+    setMessage("");
+    try {
+      if (!navigator.onLine) {
+        const existing = (await getCachedTransactions(workspaceId)).find((transaction) => transaction.id === item._id);
+        if (!existing) throw new Error("Este lançamento não está salvo localmente para exclusão offline.");
+        await saveOfflineDelete(existing, item.version);
+        setTransactions((current) => current.filter((transaction) => transaction._id !== item._id));
+        setBalance(summarizeCachedTransactions(
+          (await getCachedTransactions(workspaceId)).map((transaction) => ({ ...transaction, _id: transaction.id })),
+          month,
+        ));
+        setOfflineMode(true);
+        setMessage("Lançamento removido deste dispositivo e aguardando sincronização.");
+        return;
+      }
+
+      let response: Response;
+      try {
+        response = await fetch(`/api/transactions/${encodeURIComponent(item._id)}`, {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspaceId, baseVersion: item.version }),
+        });
+      } catch (cause) {
+        if (!(cause instanceof TypeError)) throw cause;
+        const existing = (await getCachedTransactions(workspaceId)).find((transaction) => transaction.id === item._id);
+        if (!existing) throw new Error("Este lançamento não está salvo localmente para exclusão offline.");
+        await saveOfflineDelete(existing, item.version);
+        setTransactions((current) => current.filter((transaction) => transaction._id !== item._id));
+        setBalance(summarizeCachedTransactions(
+          (await getCachedTransactions(workspaceId)).map((transaction) => ({ ...transaction, _id: transaction.id })),
+          month,
+        ));
+        setOfflineMode(true);
+        setMessage("Lançamento removido deste dispositivo e aguardando sincronização.");
+        return;
+      }
+
+      const data = await responseJson(response);
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível excluir o lançamento");
+      setTransactions((current) => current.filter((transaction) => transaction._id !== item._id));
+      setMessage("Lançamento excluído.");
+      await loadFinance(workspaceId, month);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Erro ao excluir o lançamento");
+    } finally {
+      setDeletingTransactionId("");
+    }
+  }
+
   async function createInstallments(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
@@ -462,6 +547,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     const input = {
       workspaceId,
       description: String(values.get("description") ?? ""),
+      details: String(values.get("details") ?? "").trim() || undefined,
       totalAmount: Math.round(Number(values.get("totalAmount")) * 100),
       totalInstallments: Number(values.get("totalInstallments")),
       purchaseDate: new Date(`${String(values.get("purchaseDate"))}T12:00:00.000Z`).toISOString(),
@@ -476,6 +562,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       setOfflineMode(true);
       setMessage(`${saved.transactions.length} parcelas salvas neste dispositivo e aguardando sincronização.`);
       form.reset();
+      setActiveCreateForm(null);
     }
 
     try {
@@ -500,6 +587,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       const data = await responseJson(response);
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível gerar as parcelas");
       form.reset();
+      setActiveCreateForm(null);
       setMessage(`${String(data.installmentsCreated)} parcelas criadas.`);
       await loadFinance(workspaceId, month);
     } catch (cause) {
@@ -523,6 +611,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
         body: JSON.stringify({
           workspaceId,
           description: String(values.get("description") ?? ""),
+          details: String(values.get("details") ?? "").trim() || undefined,
           amount: Math.round(Number(values.get("amount")) * 100),
           type: values.get("type"),
           categoryId: String(values.get("categoryId") ?? "") || undefined,
@@ -535,6 +624,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível criar o lançamento recorrente");
       form.reset();
       setRecurringType("expense");
+      setActiveCreateForm(null);
       setMessage(`${String(data.transactionsCreated)} lançamentos recorrentes criados.`);
       await loadFinance(workspaceId, month);
     } catch (cause) {
@@ -567,6 +657,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível ajustar o saldo");
       await loadFinance(workspaceId, month);
       form.reset();
+      setActiveCreateForm(null);
       setMessage("Ajuste de saldo registrado.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Erro ao ajustar o saldo");
@@ -648,10 +739,11 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
             </select>
           )}
           <a href="/dashboard" onClick={() => setMobileMenuOpen(false)} aria-current={view === "dashboard" ? "page" : undefined} className={`text-sm hover:text-white ${view === "dashboard" ? "text-emerald-400" : "text-slate-400"}`}>Dashboard</a>
+          <a href="/transactions" onClick={() => setMobileMenuOpen(false)} aria-current={view === "transactions" ? "page" : undefined} className={`text-sm hover:text-white ${view === "transactions" ? "text-emerald-400" : "text-slate-400"}`}>Lançamentos</a>
+          <a href="/budgets" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Orçamentos</a>
           <a href="/workspaces" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Workspaces</a>
           <a href="/categories" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Categorias</a>
-          <a href="/budgets" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Orçamentos</a>
-          <a href="/transactions" onClick={() => setMobileMenuOpen(false)} aria-current={view === "transactions" ? "page" : undefined} className={`text-sm hover:text-white ${view === "transactions" ? "text-emerald-400" : "text-slate-400"}`}>Lançamentos</a>
+          <a href="/profile" onClick={() => setMobileMenuOpen(false)} className="text-sm text-slate-400 hover:text-white">Minha conta</a>
           <span className={`rounded-full px-2.5 py-1 text-xs ${offlineMode ? "bg-amber-400/10 text-amber-300" : "bg-emerald-400/10 text-emerald-300"}`}>{offlineMode ? "Offline · Local" : "Sincronizado"}</span>
           <button type="button" onClick={() => void leaveAccount()} className="text-sm text-slate-400 hover:text-white">Sair</button>
         </div>
@@ -667,6 +759,43 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
             <button type="button" aria-label="Mês anterior" onClick={() => changeMonth(-1)} className="rounded-lg border border-white/10 px-3 py-2 hover:bg-white/5">←</button>
             <input aria-label="Selecionar mês" type="month" value={month} onChange={(event) => selectMonth(event.target.value)} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2 text-sm text-white" />
             <button type="button" aria-label="Próximo mês" onClick={() => changeMonth(1)} className="rounded-lg border border-white/10 px-3 py-2 hover:bg-white/5">→</button>
+            {view === "transactions" && (
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-label="Adicionar lançamento"
+                  aria-haspopup="menu"
+                  aria-expanded={addOptionsOpen}
+                  onClick={() => setAddOptionsOpen((open) => !open)}
+                  className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-500 text-2xl font-medium leading-none text-emerald-950 hover:bg-emerald-400"
+                >
+                  +
+                </button>
+                {addOptionsOpen && (
+                  <div role="menu" aria-label="Opções para adicionar" className="absolute right-0 z-20 mt-2 grid min-w-52 gap-1 rounded-xl border border-white/10 bg-slate-900 p-2 shadow-xl">
+                    {([
+                      ["transaction", "Lançamento"],
+                      ["installment", "Compra parcelada"],
+                      ["recurring", "Lançamento recorrente"],
+                      ["balance", "Ajuste manual de saldo"],
+                    ] as const).map(([formType, label]) => (
+                      <button
+                        key={formType}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setActiveCreateForm(formType);
+                          setAddOptionsOpen(false);
+                        }}
+                        className="rounded-lg px-3 py-2 text-left text-sm text-slate-200 hover:bg-white/10"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
@@ -680,37 +809,61 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
             <a href="/workspaces" className="mt-5 inline-block rounded-lg bg-emerald-500 px-4 py-2 font-semibold text-emerald-950">Criar workspace</a>
           </section>
         ) : (
-          <>
-            <div className="mt-7 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="flex flex-col">
+            <div className="mt-5 grid grid-cols-2 gap-3 sm:mt-7 sm:gap-4 lg:grid-cols-4">
               {[
                 ["Saldo atual", balance?.currentBalance ?? 0],
                 ["Saldo previsto", balance?.predictedBalance ?? 0],
                 ["Receitas pagas", balance?.paidIncome ?? 0],
                 ["Despesas pagas", (balance?.paidExpense ?? 0) + (balance?.paidInvestment ?? 0)],
               ].map(([label, amount]) => (
-                <section key={String(label)} className="rounded-2xl border border-white/10 bg-white/5 p-5">
-                  <p className="text-sm text-slate-400">{label}</p>
-                  <p className="mt-3 text-2xl font-semibold">{currency.format(Number(amount) / 100)}</p>
+                <section key={String(label)} className="min-w-0 rounded-xl border border-white/10 bg-white/5 p-3 sm:rounded-2xl sm:p-5">
+                  <p className="truncate text-xs text-slate-400 sm:text-sm">{label}</p>
+                  <p className="mt-2 break-words text-base font-semibold leading-tight tracking-tight sm:mt-3 sm:text-2xl">{currency.format(Number(amount) / 100)}</p>
                 </section>
               ))}
             </div>
-
             {view === "dashboard" && (
-              <form onSubmit={saveBalanceAdjustment} className="mt-5 flex flex-wrap items-end gap-3 rounded-2xl border border-white/10 bg-white/5 p-5">
-                <label className="grid gap-2 text-sm text-slate-300">Ajuste manual de saldo do mês (R$)
-                  <input name="amount" required type="number" step="0.01" placeholder="Ex.: 250,00 ou -50,00" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-white" />
-                </label>
-                <button disabled={saving || offlineMode} className="rounded-lg border border-white/10 px-4 py-2.5 text-sm font-medium hover:bg-white/10 disabled:opacity-60">{saving ? "Salvando..." : "Registrar ajuste"}</button>
-                <p className="max-w-md text-xs text-slate-500">Apenas administradores podem registrar ajustes. O valor fica separado das receitas e despesas{offlineMode ? " e exige conexão." : "."}</p>
-              </form>
+              <div className="mt-3 grid grid-cols-2 gap-3 sm:mt-4 sm:gap-4">
+                {[
+                  ["Despesas a pagar", pendingPayables, "text-rose-300"],
+                  ["Receitas a receber", pendingReceivables, "text-emerald-300"],
+                ].map(([label, amount, color]) => (
+                  <section key={String(label)} className="min-w-0 rounded-xl border border-white/10 bg-white/[0.03] p-3 sm:rounded-2xl sm:p-4">
+                    <p className="truncate text-xs text-slate-400 sm:text-sm">{label}</p>
+                    <p className={`mt-2 break-words text-sm font-semibold leading-tight tracking-tight sm:text-lg ${color}`}>{currency.format(Number(amount) / 100)}</p>
+                  </section>
+                ))}
+              </div>
             )}
 
             {view === "transactions" && (
-              <>
-                <section className="mt-7 rounded-2xl border border-white/10 bg-white/5 p-6">
-                  <h2 className="text-lg font-semibold">Adicionar lançamento</h2>
-                  <form onSubmit={createTransaction} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="order-first">
+                {activeCreateForm === "balance" && (
+                  <section className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 sm:p-6">
+                    <div className="flex items-center justify-between gap-3">
+                      <h2 className="text-lg font-semibold">Ajuste manual de saldo</h2>
+                      <button type="button" onClick={() => setActiveCreateForm(null)} className="text-sm text-slate-400 hover:text-white">Fechar</button>
+                    </div>
+                    <form onSubmit={saveBalanceAdjustment} className="mt-4 flex flex-wrap items-end gap-3">
+                      <label className="grid gap-2 text-sm text-slate-300">Ajuste de saldo do mês (R$)
+                        <input name="amount" required type="number" step="0.01" placeholder="Ex.: 250,00 ou -50,00" className="min-w-0 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-white" />
+                      </label>
+                      <button disabled={saving || offlineMode} className="rounded-lg border border-white/10 px-4 py-2.5 text-sm font-medium hover:bg-white/10 disabled:opacity-60">{saving ? "Salvando..." : "Registrar ajuste"}</button>
+                      <p className="max-w-md text-xs text-slate-500">Apenas administradores podem registrar ajustes. O valor fica separado das receitas e despesas{offlineMode ? " e exige conexão." : "."}</p>
+                    </form>
+                  </section>
+                )}
+
+                {activeCreateForm === "transaction" && (
+                  <section className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 sm:p-6">
+                    <div className="flex items-center justify-between gap-3">
+                      <h2 className="text-lg font-semibold">Adicionar lançamento</h2>
+                      <button type="button" onClick={() => setActiveCreateForm(null)} className="text-sm text-slate-400 hover:text-white">Fechar</button>
+                    </div>
+                    <form onSubmit={createTransaction} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                     <input name="description" required minLength={2} placeholder="Descrição" aria-label="Descrição" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <textarea name="details" maxLength={2000} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-5" />
                     <input name="amount" required type="number" min="0.01" step="0.01" placeholder="Valor (R$)" aria-label="Valor em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <select name="type" aria-label="Tipo" value={transactionType} onChange={(event) => setTransactionType(event.target.value as "income" | "expense" | "investment")} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
@@ -724,13 +877,19 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                       <option value="pending">Pendente</option><option value="paid">Pago</option>
                     </select>
                     <button disabled={saving} className="rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-emerald-950 disabled:opacity-60 sm:col-span-2 lg:col-span-5">{saving ? "Salvando..." : "Salvar lançamento"}</button>
-                  </form>
-                </section>
+                    </form>
+                  </section>
+                )}
 
-                <section className="mt-5 rounded-2xl border border-white/10 bg-white/5 p-6">
-                  <h2 className="text-lg font-semibold">Criar compra parcelada</h2>
-                  <form onSubmit={createInstallments} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {activeCreateForm === "installment" && (
+                  <section className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 sm:p-6">
+                    <div className="flex items-center justify-between gap-3">
+                      <h2 className="text-lg font-semibold">Criar compra parcelada</h2>
+                      <button type="button" onClick={() => setActiveCreateForm(null)} className="text-sm text-slate-400 hover:text-white">Fechar</button>
+                    </div>
+                    <form onSubmit={createInstallments} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <input name="description" required minLength={2} placeholder="Descrição da compra" aria-label="Descrição da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <textarea name="details" maxLength={2000} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais da compra" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-4" />
                     <input name="totalAmount" required type="number" min="0.01" step="0.01" placeholder="Valor total (R$)" aria-label="Valor total em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <input name="totalInstallments" required type="number" min="2" max="120" step="1" placeholder="Número de parcelas" aria-label="Número de parcelas" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <input name="purchaseDate" required type="date" aria-label="Data da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
@@ -740,14 +899,20 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                     </select>
                     <label className="grid gap-1 text-xs text-slate-400 sm:col-span-2">Vencimento da primeira parcela<input name="firstDueDate" required type="date" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
                     <button disabled={installmentSaving} className="rounded-lg border border-emerald-500/40 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-60 lg:col-span-2">{installmentSaving ? "Gerando parcelas..." : "Gerar parcelas"}</button>
-                  </form>
-                </section>
+                    </form>
+                  </section>
+                )}
 
-                <section className="mt-5 rounded-2xl border border-white/10 bg-white/5 p-6">
-                  <h2 className="text-lg font-semibold">Criar lançamento recorrente</h2>
-                  <p className="mt-1 text-sm text-slate-400">Gera lançamentos individuais em datas futuras. Cada ocorrência pode ser editada separadamente.</p>
-                  <form onSubmit={createRecurring} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {activeCreateForm === "recurring" && (
+                  <section className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 sm:p-6">
+                    <div className="flex items-center justify-between gap-3">
+                      <h2 className="text-lg font-semibold">Criar lançamento recorrente</h2>
+                      <button type="button" onClick={() => setActiveCreateForm(null)} className="text-sm text-slate-400 hover:text-white">Fechar</button>
+                    </div>
+                    <p className="mt-2 text-sm text-slate-400">Gera lançamentos individuais em datas futuras. Cada ocorrência pode ser editada separadamente.</p>
+                    <form onSubmit={createRecurring} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <input name="description" required minLength={2} placeholder="Descrição" aria-label="Descrição recorrente" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <textarea name="details" maxLength={2000} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais da recorrência" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-4" />
                     <input name="amount" required type="number" min="0.01" step="0.01" placeholder="Valor por ocorrência (R$)" aria-label="Valor por ocorrência" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <select name="type" value={recurringType} onChange={(event) => setRecurringType(event.target.value as typeof recurringType)} aria-label="Tipo da recorrência" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
@@ -762,19 +927,21 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                     <label className="grid gap-1 text-xs text-slate-400">Primeiro lançamento<input name="startDate" required type="date" defaultValue={`${month}-01`} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
                     <label className="grid gap-1 text-xs text-slate-400">Quantidade de ocorrências<input name="occurrenceCount" required type="number" min="2" max="120" defaultValue="12" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
                     <button disabled={recurringSaving} className="rounded-lg border border-emerald-500/40 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-60">{recurringSaving ? "Criando..." : "Criar recorrência"}</button>
-                  </form>
-                </section>
-              </>
+                    </form>
+                  </section>
+                )}
+              </div>
             )}
 
             {editingTransaction && view === "transactions" && (
-              <section className="mt-6 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-6">
+              <section ref={editSectionRef} className="mt-6 scroll-mt-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-6">
                 <div className="flex items-center justify-between gap-3">
                   <h2 className="text-lg font-semibold">Editar lançamento</h2>
                   <button type="button" onClick={() => setEditingTransaction(null)} className="text-sm text-slate-400 hover:text-white">Cancelar</button>
                 </div>
                 <form key={editingTransaction._id} onSubmit={updateTransaction} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <input name="description" required minLength={2} defaultValue={editingTransaction.description.replace(/ \(\d+\/\d+\)$/, "")} aria-label="Descrição" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                  <textarea name="details" maxLength={2000} defaultValue={editingTransaction.details ?? ""} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-4" />
                   <input name="amount" required type="number" min="0.01" step="0.01" defaultValue={(editingTransaction.amount / 100).toFixed(2)} aria-label="Valor em reais" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                   <select name="type" value={editType} onChange={(event) => setEditType(event.target.value as Transaction["type"])} aria-label="Tipo" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                     <option value="expense">Despesa</option><option value="income">Receita</option><option value="investment">Investimento</option>
@@ -791,32 +958,96 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
               </section>
             )}
 
-            <section className="mt-7 overflow-hidden rounded-2xl border border-white/10 bg-white/5">
-              <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+            <section className="mt-7">
+              <div className="mb-4 flex items-center justify-between gap-3">
                 <h2 className="font-semibold">{view === "dashboard" ? "Movimentações do mês" : `Lançamentos de ${monthLabel}`}</h2>
                 {view === "dashboard" && <a href="/transactions" className="text-sm text-emerald-400">Ver lançamentos</a>}
               </div>
-              {loading ? <p className="px-5 py-8 text-sm text-slate-400">Carregando...</p> : recentTransactions.length === 0 ? (
-                <p className="px-5 py-8 text-sm text-slate-400">Nenhum lançamento neste mês.</p>
+              {loading ? <p className="rounded-2xl border border-white/10 bg-white/5 px-5 py-8 text-sm text-slate-400">Carregando...</p> : recentTransactions.length === 0 ? (
+                <p className="rounded-2xl border border-white/10 bg-white/5 px-5 py-8 text-sm text-slate-400">Nenhum lançamento neste mês.</p>
               ) : (
-                <div className="divide-y divide-white/10">
+                <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
                   {(view === "dashboard" ? recentTransactions.slice(0, 6) : recentTransactions).map((item) => (
-                    <div key={item._id} className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
-                      <div className="min-w-0 flex-1">
-                        <p className="font-medium">{item.description}</p>
-                        <p className="mt-1 text-xs capitalize text-slate-400">{item.type === "income" ? "Receita" : item.type === "investment" ? "Investimento" : "Despesa"}{item.installmentNumber ? ` · Parcela ${item.installmentNumber}` : ""}{item.recurringNumber ? ` · Recorrência ${item.recurringNumber}` : ""} · {formatDate(item.dueDate ?? item.transactionDate)} · {item.status === "paid" ? "Pago" : item.status === "cancelled" ? "Cancelado" : "Pendente"}</p>
+                    <details key={item._id} className={`group min-w-0 rounded-2xl border border-white/10 bg-white/[0.04] transition-colors hover:border-white/20 hover:bg-white/[0.06] ${item.status === "cancelled" ? "opacity-65" : ""}`}>
+                      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-400 sm:p-5 [&::-webkit-details-marker]:hidden">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span aria-hidden="true" className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-sm font-bold ${item.type === "income" ? "bg-emerald-400/10 text-emerald-300" : item.type === "investment" ? "bg-sky-400/10 text-sky-300" : "bg-rose-400/10 text-rose-300"}`}>
+                            {item.type === "income" ? "+" : item.type === "investment" ? "↗" : "−"}
+                          </span>
+                          <span className="min-w-0">
+                            <span className="block break-words font-semibold leading-snug">{item.description}</span>
+                            {item.details?.trim() && <span className="mt-1 block truncate text-xs font-normal text-slate-400">{item.details}</span>}
+                            <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${item.status === "paid" ? "bg-emerald-400/10 text-emerald-300" : item.status === "cancelled" ? "bg-slate-400/10 text-slate-400" : "bg-amber-400/10 text-amber-300"}`}>
+                              {item.status === "paid" ? "Pago" : item.status === "cancelled" ? "Cancelado" : "Pendente"}
+                            </span>
+                          </span>
+                        </div>
+                        <span className="flex shrink-0 items-center gap-3">
+                          <span className={`text-right text-sm font-bold tracking-tight sm:text-base ${item.type === "income" ? "text-emerald-300" : item.type === "investment" ? "text-sky-300" : "text-white"}`}>
+                            {item.type === "income" ? "+" : "−"}{currency.format(item.amount / 100)}
+                          </span>
+                          <span aria-hidden="true" className="text-slate-500 transition-transform group-open:rotate-180">⌄</span>
+                        </span>
+                      </summary>
+                      <div className="border-t border-white/10 px-4 pb-4 pt-3 sm:px-5 sm:pb-5">
+                        <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-sm">
+                          <div>
+                            <dt className="text-xs text-slate-500">Tipo</dt>
+                            <dd className="mt-1 text-slate-200">{item.type === "income" ? "Receita" : item.type === "investment" ? "Investimento" : "Despesa"}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-xs text-slate-500">Categoria</dt>
+                            <dd className="mt-1 break-words text-slate-200">{categories.find((category) => category._id === item.categoryId)?.name ?? "Sem categoria"}</dd>
+                          </div>
+                          <div>
+                            <dt className="text-xs text-slate-500">Data do lançamento</dt>
+                            <dd className="mt-1 text-slate-200">{formatDate(item.transactionDate)}</dd>
+                          </div>
+                          {item.dueDate && (
+                            <div>
+                              <dt className="text-xs text-slate-500">Vencimento</dt>
+                              <dd className="mt-1 text-slate-200">{formatDate(item.dueDate)}</dd>
+                            </div>
+                          )}
+                          {item.paidAt && (
+                            <div>
+                              <dt className="text-xs text-slate-500">Pago em</dt>
+                              <dd className="mt-1 text-slate-200">{formatDate(item.paidAt)}</dd>
+                            </div>
+                          )}
+                          {item.installmentNumber && (
+                            <div>
+                              <dt className="text-xs text-slate-500">Parcelamento</dt>
+                              <dd className="mt-1 text-slate-200">Parcela {item.installmentNumber}</dd>
+                            </div>
+                          )}
+                          {item.recurringNumber && (
+                            <div>
+                              <dt className="text-xs text-slate-500">Recorrência</dt>
+                              <dd className="mt-1 text-slate-200">Lançamento {item.recurringNumber}</dd>
+                            </div>
+                          )}
+                        </dl>
+                        {item.details?.trim() && (
+                          <div className="mt-4 border-t border-white/10 pt-3">
+                            <p className="text-xs text-slate-500">Detalhes</p>
+                            <p className="mt-1 whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-300">{item.details}</p>
+                          </div>
+                        )}
+                        {(view === "transactions" || item.status === "pending") && (
+                          <div className="mt-4 flex flex-wrap gap-2">
+                            {view === "transactions" && item.status !== "cancelled" && <button type="button" onClick={() => { setEditingTransaction(item); setEditType(item.type); }} className="rounded-lg border border-white/10 px-3 py-2 text-xs font-medium text-slate-300 transition-colors hover:bg-white/10 hover:text-white">Editar</button>}
+                            {item.status === "pending" && <button type="button" onClick={() => void markAsPaid(item)} className="rounded-lg border border-emerald-400/20 bg-emerald-400/5 px-3 py-2 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-400/10">Marcar como pago</button>}
+                            {view === "transactions" && <button type="button" disabled={deletingTransactionId === item._id} onClick={() => void deleteTransaction(item)} className="rounded-lg border border-red-400/20 px-3 py-2 text-xs font-medium text-red-300 transition-colors hover:bg-red-400/10 disabled:opacity-50">{deletingTransactionId === item._id ? "Excluindo..." : "Excluir"}</button>}
+                          </div>
+                        )}
                       </div>
-                      <div className="flex max-w-full flex-wrap items-center gap-3">
-                        <p className={`font-semibold ${item.type === "income" ? "text-emerald-400" : "text-white"}`}>{item.type === "income" ? "+" : "−"}{currency.format(item.amount / 100)}</p>
-                        {view === "transactions" && item.status !== "cancelled" && <button type="button" onClick={() => { setEditingTransaction(item); setEditType(item.type); }} className="rounded-md border border-white/10 px-2.5 py-1.5 text-xs hover:bg-white/10">Editar</button>}
-                        {item.status === "pending" && <button type="button" onClick={() => void markAsPaid(item)} className="rounded-md border border-white/10 px-2.5 py-1.5 text-xs hover:bg-white/10">Marcar pago</button>}
-                      </div>
-                    </div>
+                    </details>
                   ))}
                 </div>
               )}
             </section>
-          </>
+          </div>
         )}
       </div>
     </main>

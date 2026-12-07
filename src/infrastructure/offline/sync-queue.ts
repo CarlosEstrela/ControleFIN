@@ -12,6 +12,7 @@ export async function saveOfflineTransaction(transaction: NewOfflineTransaction,
     operation: "create",
     payload: {
       description: transaction.description,
+      details: transaction.details,
       amount: transaction.amount,
       type: transaction.type,
       categoryId: transaction.categoryId,
@@ -33,6 +34,7 @@ export async function saveOfflineTransaction(transaction: NewOfflineTransaction,
 export async function saveOfflineInstallments(input: {
   workspaceId: string;
   description: string;
+  details?: string;
   totalAmount: number;
   totalInstallments: number;
   purchaseDate: string;
@@ -53,6 +55,7 @@ export async function saveOfflineInstallments(input: {
       id: crypto.randomUUID(),
       workspaceId: input.workspaceId,
       description: `${input.description} (${index + 1}/${input.totalInstallments})`,
+      details: input.details,
       amount: baseAmount + (index < remainder ? 1 : 0),
       type: "expense",
       categoryId: input.categoryId,
@@ -88,9 +91,26 @@ export async function getCachedTransactions(workspaceId: string) {
   return localDb.transactions.where("workspaceId").equals(workspaceId).toArray();
 }
 
-export async function cacheTransactions(transactions: LocalTransaction[]) {
-  if (transactions.length === 0) return;
-  await localDb.transactions.bulkPut(transactions);
+export async function cacheTransactions(transactions: LocalTransaction[], workspaceId = transactions[0]?.workspaceId) {
+  if (!workspaceId) return;
+  await localDb.transaction("rw", localDb.transactions, localDb.syncQueue, async () => {
+    const [cached, queued] = await Promise.all([
+      localDb.transactions.where("workspaceId").equals(workspaceId).toArray(),
+      localDb.syncQueue.where("workspaceId").equals(workspaceId).toArray(),
+    ]);
+    const serverIds = new Set(transactions.map((transaction) => transaction.id));
+    const pendingIds = new Set(
+      queued
+        .filter((item) => item.operation !== "delete")
+        .map((item) => item.entityId),
+    );
+    const deletedIds = new Set(queued.filter((item) => item.operation === "delete").map((item) => item.entityId));
+    const staleIds = cached
+      .filter((transaction) => !serverIds.has(transaction.id) && (!pendingIds.has(transaction.id) || deletedIds.has(transaction.id)))
+      .map((transaction) => transaction.id);
+    if (staleIds.length > 0) await localDb.transactions.bulkDelete(staleIds);
+    await localDb.transactions.bulkPut(transactions);
+  });
 }
 
 export async function cacheCategories(categories: LocalCategory[]) {
@@ -116,7 +136,7 @@ export async function saveOfflineUpdate(
     updatedAt: createdAt,
   };
   const payload: Record<string, unknown> = {};
-  for (const key of ["description", "amount", "type", "categoryId", "status", "transactionDate", "dueDate", "paidAt"] as const) {
+  for (const key of ["description", "details", "amount", "type", "categoryId", "status", "transactionDate", "dueDate", "paidAt"] as const) {
     if (patch[key] !== undefined) payload[key] = patch[key];
   }
   const queueItem: SyncQueueItem = {
@@ -136,6 +156,39 @@ export async function saveOfflineUpdate(
     await localDb.syncQueue.put(queueItem);
   });
   return updated;
+}
+
+export async function saveOfflineDelete(transaction: LocalTransaction, baseVersion: number) {
+  const operationId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  await localDb.transaction("rw", localDb.transactions, localDb.syncQueue, async () => {
+    const queued = await localDb.syncQueue
+      .where("workspaceId")
+      .equals(transaction.workspaceId)
+      .filter((item) => item.entity === "transaction" && item.entityId === transaction.id && item.status === "pending")
+      .toArray();
+    const pendingCreate = queued.find((item) => item.operation === "create");
+
+    if (pendingCreate) {
+      await localDb.syncQueue.bulkDelete(queued.map((item) => item.id));
+    } else {
+      const pendingUpdates = queued.filter((item) => item.operation === "update");
+      await localDb.syncQueue.bulkDelete(pendingUpdates.map((item) => item.id));
+      await localDb.syncQueue.put({
+        id: operationId,
+        workspaceId: transaction.workspaceId,
+        entity: "transaction",
+        entityId: transaction.id,
+        operation: "delete",
+        baseVersion,
+        payload: {},
+        createdAt,
+        status: "pending",
+        retryCount: 0,
+      });
+    }
+    await localDb.transactions.delete(transaction.id);
+  });
 }
 
 export async function flushWorkspaceQueue(workspaceId: string) {

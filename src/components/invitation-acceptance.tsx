@@ -18,7 +18,9 @@ export function InvitationAcceptance({ token }: { token: string }) {
       });
       const data = await response.json();
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível aceitar o convite");
-      setWorkspaceId(String(data.workspaceId));
+      const acceptedWorkspaceId = String(data.workspaceId);
+      window.localStorage.setItem("active-workspace", acceptedWorkspaceId);
+      setWorkspaceId(acceptedWorkspaceId);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Erro ao aceitar o convite");
     } finally {

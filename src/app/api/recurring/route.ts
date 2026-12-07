@@ -8,6 +8,7 @@ import { AuditLog } from "@/models/sync";
 const schema = z.object({
   workspaceId: z.string().regex(/^[a-f\d]{24}$/i),
   description: z.string().trim().min(2),
+  details: z.string().max(2000).optional(),
   amount: z.number().int().positive(),
   type: z.enum(["income", "expense", "investment"]),
   categoryId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
@@ -75,6 +76,7 @@ export async function POST(request: Request) {
         _id: crypto.randomUUID(),
         workspaceId: parsed.data.workspaceId,
         description: parsed.data.description,
+        details: parsed.data.details,
         amount: parsed.data.amount,
         type: parsed.data.type,
         categoryId: parsed.data.categoryId,
@@ -93,6 +95,7 @@ export async function POST(request: Request) {
       _id: groupId,
       workspaceId: parsed.data.workspaceId,
       description: parsed.data.description,
+      details: parsed.data.details,
       amount: parsed.data.amount,
       type: parsed.data.type,
       categoryId: parsed.data.categoryId,

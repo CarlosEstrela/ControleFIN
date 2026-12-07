@@ -4,6 +4,7 @@ export interface LocalTransaction {
   id: string;
   workspaceId: string;
   description: string;
+  details?: string;
   amount: number;
   type: "income" | "expense" | "investment";
   categoryId?: string;

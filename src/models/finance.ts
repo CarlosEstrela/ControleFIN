@@ -4,11 +4,12 @@ const categorySchema = new mongoose.Schema({ workspaceId: mongoose.Schema.Types.
 categorySchema.index({ workspaceId: 1, name: 1, type: 1 }, { unique: true });
 const transactionSchema = new mongoose.Schema({
   _id: { type: String, required: true }, workspaceId: { type: mongoose.Schema.Types.ObjectId, required: true },
-  description: { type: String, required: true }, amount: { type: Number, required: true, min: 0 },
+  description: { type: String, required: true }, details: { type: String, maxlength: 2000 }, amount: { type: Number, required: true, min: 0 },
   type: { type: String, enum: ["income", "expense", "investment"], required: true },
   categoryId: mongoose.Schema.Types.ObjectId, subcategoryId: String, paymentMethodId: mongoose.Schema.Types.ObjectId,
   transactionDate: { type: Date, required: true }, dueDate: Date, paidAt: Date,
   status: { type: String, enum: ["paid", "pending", "cancelled"], default: "pending" },
+  deletedAt: Date, deletedBy: mongoose.Schema.Types.ObjectId,
   installmentGroupId: String, installmentNumber: Number, recurringGroupId: String, recurringNumber: Number, createdBy: mongoose.Schema.Types.ObjectId, updatedBy: mongoose.Schema.Types.ObjectId,
   version: { type: Number, default: 1 },
 }, { timestamps: true });
@@ -16,7 +17,7 @@ transactionSchema.index({ workspaceId: 1, transactionDate: -1 });
 
 const installmentSchema = new mongoose.Schema({
   _id: { type: String, required: true }, workspaceId: { type: mongoose.Schema.Types.ObjectId, required: true },
-  description: { type: String, required: true }, totalAmount: { type: Number, required: true }, totalInstallments: { type: Number, required: true }, installmentAmount: { type: Number, required: true },
+  description: { type: String, required: true }, details: { type: String, maxlength: 2000 }, totalAmount: { type: Number, required: true }, totalInstallments: { type: Number, required: true }, installmentAmount: { type: Number, required: true },
   purchaseDate: { type: Date, required: true }, firstDueDate: { type: Date, required: true }, categoryId: mongoose.Schema.Types.ObjectId, subcategoryId: String, paymentMethodId: mongoose.Schema.Types.ObjectId,
   createdBy: mongoose.Schema.Types.ObjectId,
 }, { timestamps: true });
@@ -25,6 +26,7 @@ const recurringSchema = new mongoose.Schema({
   _id: { type: String, required: true },
   workspaceId: { type: mongoose.Schema.Types.ObjectId, required: true },
   description: { type: String, required: true },
+  details: { type: String, maxlength: 2000 },
   amount: { type: Number, required: true },
   type: { type: String, enum: ["income", "expense", "investment"], required: true },
   categoryId: mongoose.Schema.Types.ObjectId,

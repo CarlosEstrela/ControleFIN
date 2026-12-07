@@ -21,6 +21,7 @@ const requestSchema = z.object({
 
 const transactionCreateSchema = z.object({
   description: z.string().trim().min(2),
+  details: z.string().max(2000).optional(),
   amount: z.number().int().positive(),
   type: z.enum(["income", "expense", "investment"]),
   categoryId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
@@ -37,6 +38,7 @@ const transactionUpdateSchema = transactionCreateSchema.partial().extend({
 }).refine((value) => Object.keys(value).length > 0, "Informe ao menos um campo para atualizar");
 const installmentCreateSchema = z.object({
   description: z.string().trim().min(2),
+  details: z.string().max(2000).optional(),
   totalAmount: z.number().int().positive(),
   totalInstallments: z.number().int().min(2).max(120),
   purchaseDate: z.string(),
@@ -114,6 +116,7 @@ export async function POST(request: Request) {
               _id: id,
               workspaceId: parsed.data.workspaceId,
               description: `${payload.data.description} (${index + 1}/${payload.data.totalInstallments})`,
+              details: payload.data.details,
               amount: baseAmount + (index < remainder ? 1 : 0),
               type: "expense" as const,
               categoryId: payload.data.categoryId,
@@ -132,6 +135,7 @@ export async function POST(request: Request) {
               _id: operation.entityId,
               workspaceId: parsed.data.workspaceId,
               description: payload.data.description,
+              details: payload.data.details,
               totalAmount: payload.data.totalAmount,
               totalInstallments: payload.data.totalInstallments,
               installmentAmount: baseAmount,
@@ -194,7 +198,7 @@ export async function POST(request: Request) {
           message = "Lançamento sincronizado";
         }
       } else if (operation.entity === "transaction" && operation.operation === "update") {
-        const current = await Transaction.findOne({ _id: operation.entityId, workspaceId: parsed.data.workspaceId });
+        const current = await Transaction.findOne({ _id: operation.entityId, workspaceId: parsed.data.workspaceId, deletedAt: { $exists: false } });
         const payload = transactionUpdateSchema.safeParse(operation.payload);
         if (!payload.success) {
           message = "Dados do lançamento inválidos";
@@ -242,15 +246,28 @@ export async function POST(request: Request) {
         if (!current) {
           result = "success";
           message = "Lançamento já removido";
+        } else if (current.deletedAt) {
+          result = "success";
+          message = "Lançamento já está na lixeira";
         } else if (operation.baseVersion !== current.version) {
           result = "conflict";
           message = "O lançamento foi alterado no servidor";
           server = current.toObject();
         } else {
-          await AuditLog.create({ workspaceId: parsed.data.workspaceId, userId, entity: operation.entity, entityId: operation.entityId, action: "delete", previousData: current.toObject() });
-          await Transaction.deleteOne({ _id: operation.entityId, workspaceId: parsed.data.workspaceId, version: current.version });
-          result = "success";
-          message = "Lançamento removido";
+          const deleted = await Transaction.findOneAndUpdate(
+            { _id: operation.entityId, workspaceId: parsed.data.workspaceId, version: current.version, deletedAt: { $exists: false } },
+            { $set: { deletedAt: new Date(), deletedBy: userId, updatedBy: userId }, $inc: { version: 1 } },
+            { new: true },
+          );
+          if (!deleted) {
+            result = "conflict";
+            message = "O lançamento foi alterado no servidor";
+            server = await Transaction.findById(operation.entityId).lean();
+          } else {
+            await AuditLog.create({ workspaceId: parsed.data.workspaceId, userId, entity: operation.entity, entityId: operation.entityId, action: "delete", previousData: deleted.toObject() });
+            result = "success";
+            message = "Lançamento movido para a lixeira";
+          }
         }
       }
 

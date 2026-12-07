@@ -6,7 +6,7 @@ import { Category, Transaction } from "@/models/finance";
 import { AuditLog, SyncOperation } from "@/models/sync";
 
 const schema = z.object({
-  workspaceId: z.string(), id: z.string().optional(), description: z.string().min(2), amount: z.number().int().positive(),
+  workspaceId: z.string(), id: z.string().optional(), description: z.string().min(2), details: z.string().max(2000).optional(), amount: z.number().int().positive(),
   type: z.enum(["income", "expense", "investment"]), categoryId: z.string().regex(/^[a-f\d]{24}$/i).optional(), subcategoryId: z.string().optional(),
   paymentMethodId: z.string().optional(), transactionDate: z.string(), dueDate: z.string().optional(), paidAt: z.string().optional(),
   status: z.enum(["paid", "pending", "cancelled"]), operationId: z.string().optional(),
@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   if ("error" in access) return NextResponse.json({ error: access.error }, { status: access.status });
   try {
     await connectToDatabase();
-    const transactions = await Transaction.find({ workspaceId }).sort({ dueDate: -1, transactionDate: -1 }).lean();
+    const transactions = await Transaction.find({ workspaceId, deletedAt: { $exists: false } }).sort({ dueDate: -1, transactionDate: -1 }).lean();
     return NextResponse.json(transactions);
   } catch (error) {
     console.error("Falha ao listar lançamentos:", error);
