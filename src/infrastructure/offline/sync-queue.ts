@@ -1,4 +1,4 @@
-import { localDb, LocalCategory, LocalTransaction, SyncQueueItem } from "@/infrastructure/offline/local-db";
+import { localDb, LocalBalanceSnapshot, LocalCategory, LocalTransaction, SyncQueueItem } from "@/infrastructure/offline/local-db";
 
 type NewOfflineTransaction = Omit<LocalTransaction, "version" | "updatedAt">;
 
@@ -89,6 +89,14 @@ export async function saveOfflineInstallments(input: {
 
 export async function getCachedTransactions(workspaceId: string) {
   return localDb.transactions.where("workspaceId").equals(workspaceId).toArray();
+}
+
+export async function cacheBalanceSnapshot(snapshot: LocalBalanceSnapshot) {
+  await localDb.balances.put(snapshot);
+}
+
+export async function getCachedBalanceSnapshot(workspaceId: string, month: string) {
+  return localDb.balances.get(`${workspaceId}:${month}`);
 }
 
 export async function cacheTransactions(transactions: LocalTransaction[], workspaceId = transactions[0]?.workspaceId) {

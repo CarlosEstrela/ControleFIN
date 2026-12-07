@@ -65,9 +65,7 @@ export function BudgetManager() {
   const categoryActuals = useMemo(() => {
     const yearMonth = month;
     return transactions.reduce<Record<string, number>>((totals, transaction) => {
-      const date = transaction.status === "paid" && transaction.paidAt
-        ? transaction.paidAt
-        : transaction.dueDate ?? transaction.transactionDate;
+      const date = transaction.dueDate ?? transaction.transactionDate;
       if (transaction.type === "expense" && transaction.status !== "cancelled" && transaction.categoryId && date.slice(0, 7) === yearMonth) {
         totals[transaction.categoryId] = (totals[transaction.categoryId] ?? 0) + transaction.amount;
       }

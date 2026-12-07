@@ -60,7 +60,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (body.transactionDate !== undefined) update.transactionDate = new Date(body.transactionDate);
     if (body.dueDate !== undefined) update.dueDate = new Date(body.dueDate);
     if (body.paidAt !== undefined) update.paidAt = new Date(body.paidAt);
-    else if (body.status === "paid") update.paidAt = new Date();
+    else if (body.status === "paid" && current.status !== "paid") update.paidAt = new Date();
     else if (body.status === "pending") unset.paidAt = 1;
     const query: { $set: Record<string, unknown>; $unset?: Record<string, 1> } = { $set: update };
     if (Object.keys(unset).length > 0) query.$unset = unset;

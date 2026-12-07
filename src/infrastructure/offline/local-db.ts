@@ -23,6 +23,14 @@ export interface LocalCategory {
   type: "income" | "expense" | "investment";
 }
 
+export interface LocalBalanceSnapshot {
+  id: string;
+  workspaceId: string;
+  month: string;
+  openingBalance: number;
+  balanceVersion: number;
+}
+
 export interface SyncQueueItem {
   id: string;
   workspaceId: string;
@@ -39,11 +47,13 @@ export interface SyncQueueItem {
 export class FinanceDatabase extends Dexie {
   transactions!: Table<LocalTransaction, string>;
   categories!: Table<LocalCategory, string>;
+  balances!: Table<LocalBalanceSnapshot, string>;
   syncQueue!: Table<SyncQueueItem, string>;
   constructor() {
     super("shared-finance");
     this.version(1).stores({ transactions: "id, workspaceId, transactionDate, status", syncQueue: "id, workspaceId, status, createdAt" });
     this.version(2).stores({ transactions: "id, workspaceId, transactionDate, status", categories: "id, workspaceId, type", syncQueue: "id, workspaceId, status, createdAt" });
+    this.version(3).stores({ transactions: "id, workspaceId, transactionDate, status", categories: "id, workspaceId, type", balances: "id, workspaceId, month", syncQueue: "id, workspaceId, status, createdAt" });
   }
 }
 

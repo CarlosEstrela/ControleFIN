@@ -14,24 +14,23 @@ export async function GET(request: Request) {
   const access = await requireWorkspace(workspaceId);
   if ("error" in access) return NextResponse.json({ error: access.error }, { status: access.status });
   await connectToDatabase();
-  const start = new Date(year, month - 1, 1);
-  const end = new Date(year, month, 1);
+  const selectedMonth = `${year}-${String(month).padStart(2, "0")}`;
   const [allTransactions, balances] = await Promise.all([
     Transaction.find({ workspaceId, status: { $ne: "cancelled" }, deletedAt: { $exists: false } }).lean(),
     MonthlyBalance.find({ workspaceId, year: { $lte: year } }).lean(),
   ]);
-  const inPeriod = (date: Date) => date >= start && date < end;
-  const effectiveDate = (item: (typeof allTransactions)[number]) =>
-    item.status === "paid" ? item.paidAt ?? item.transactionDate : item.dueDate ?? item.transactionDate;
-  const transactions = allTransactions.filter((item) => inPeriod(effectiveDate(item)));
+  const effectiveDate = (item: (typeof allTransactions)[number]) => item.dueDate ?? item.transactionDate;
+  const monthOf = (date: Date) => date.toISOString().slice(0, 7);
+  const transactions = allTransactions.filter((item) => monthOf(effectiveDate(item)) === selectedMonth);
   const paid = transactions.filter((item) => item.status === "paid");
   const income = paid.filter((item) => item.type === "income").reduce((sum, item) => sum + item.amount, 0);
   const expense = paid.filter((item) => item.type === "expense").reduce((sum, item) => sum + item.amount, 0);
   const investment = paid.filter((item) => item.type === "investment").reduce((sum, item) => sum + item.amount, 0);
-  const plannedIncome = transactions.filter((item) => item.type === "income").reduce((sum, item) => sum + item.amount, 0);
-  const plannedExpense = transactions.filter((item) => item.type === "expense").reduce((sum, item) => sum + item.amount, 0);
-  const plannedInvestment = transactions.filter((item) => item.type === "investment").reduce((sum, item) => sum + item.amount, 0);
-  const history = allTransactions.filter((item) => item.status === "paid" && effectiveDate(item) < start);
+  const pendingTransactions = transactions.filter((item) => item.status === "pending");
+  const pendingIncome = pendingTransactions.filter((item) => item.type === "income").reduce((sum, item) => sum + item.amount, 0);
+  const pendingExpense = pendingTransactions.filter((item) => item.type === "expense").reduce((sum, item) => sum + item.amount, 0);
+  const pendingInvestment = pendingTransactions.filter((item) => item.type === "investment").reduce((sum, item) => sum + item.amount, 0);
+  const history = allTransactions.filter((item) => item.status === "paid" && monthOf(effectiveDate(item)) < selectedMonth);
   const historicalCashFlow = history.reduce((sum, item) => {
     const sign = item.type === "income" ? 1 : -1;
     return sum + sign * item.amount;
@@ -42,5 +41,19 @@ export async function GET(request: Request) {
   const balance = balances.find((item) => item.year === year && item.month === month);
   const opening = historicalCashFlow + previousAdjustments;
   const adjustment = balance?.manualAdjustment ?? 0;
-  return NextResponse.json({ openingBalance: opening + adjustment, currentBalance: opening + adjustment + income - expense - investment, predictedBalance: opening + adjustment + plannedIncome - plannedExpense - plannedInvestment, paidIncome: income, paidExpense: expense, paidInvestment: investment, balanceVersion: balance?.version ?? 0 });
+  const currentBalance = opening + adjustment + income - expense - investment;
+  const pendingOutflow = pendingExpense + pendingInvestment;
+  const predictedBalance = currentBalance + pendingIncome - pendingOutflow;
+  return NextResponse.json({
+    openingBalance: opening + adjustment,
+    currentBalance,
+    predictedBalance,
+    paidIncome: income,
+    paidExpense: expense,
+    paidInvestment: investment,
+    pendingIncome,
+    pendingExpense,
+    pendingInvestment,
+    balanceVersion: balance?.version ?? 0,
+  });
 }
