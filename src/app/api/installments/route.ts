@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireWorkspace } from "@/lib/rbac";
 import { connectToDatabase } from "@/lib/mongodb";
 import { firstInstallmentDueDate } from "@/lib/card-invoices";
+import { createUuid } from "@/lib/uuid";
 import { Category, CreditCard, InstallmentGroup, Transaction } from "@/models/finance";
 import { AuditLog, SyncOperation } from "@/models/sync";
 
@@ -58,7 +59,7 @@ export async function POST(request: Request) {
   const access = await requireWorkspace(parsed.data.workspaceId, ["admin", "editor"]);
   if ("error" in access) return NextResponse.json({ error: access.error }, { status: access.status });
 
-  const groupId = parsed.data.id ?? crypto.randomUUID();
+  const groupId = parsed.data.id ?? createUuid();
   const userId = access.session.user!.id!;
   let selectedCard: { closingDay: number; dueDay: number } | null = null;
   try {
@@ -97,7 +98,7 @@ export async function POST(request: Request) {
     const dueDate = installmentDate(firstDueDate, index, selectedCard?.dueDay);
     const amount = baseAmount + (index < remainder ? 1 : 0);
     return {
-      _id: crypto.randomUUID(),
+      _id: createUuid(),
       workspaceId: parsed.data.workspaceId,
       description: `${parsed.data.description} (${index + 1}/${parsed.data.totalInstallments})`,
       details: parsed.data.details,

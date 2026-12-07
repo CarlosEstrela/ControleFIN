@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkspace } from "@/lib/rbac";
+import { createUuid } from "@/lib/uuid";
 import { connectToDatabase } from "@/lib/mongodb";
 import { Category, CreditCard, RecurringGroup, Transaction } from "@/models/finance";
 import { AuditLog } from "@/models/sync";
@@ -61,7 +62,7 @@ export async function POST(request: Request) {
   const access = await requireWorkspace(parsed.data.workspaceId, ["admin", "editor"]);
   if ("error" in access) return NextResponse.json({ error: access.error }, { status: access.status });
 
-  const groupId = crypto.randomUUID();
+  const groupId = createUuid();
   const userId = access.session.user!.id!;
   try {
     await connectToDatabase();
@@ -79,7 +80,7 @@ export async function POST(request: Request) {
     const transactions = Array.from({ length: parsed.data.occurrenceCount }, (_, index) => {
       const transactionDate = recurrenceDate(startDate, parsed.data.frequency, index);
       return {
-        _id: crypto.randomUUID(),
+        _id: createUuid(),
         workspaceId: parsed.data.workspaceId,
         description: parsed.data.description,
         details: parsed.data.details,

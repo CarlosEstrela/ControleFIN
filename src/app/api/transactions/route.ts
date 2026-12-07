@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkspace } from "@/lib/rbac";
+import { createUuid } from "@/lib/uuid";
 import { connectToDatabase } from "@/lib/mongodb";
 import { Category, CreditCard, Transaction } from "@/models/finance";
 import { AuditLog, SyncOperation } from "@/models/sync";
@@ -62,7 +63,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ id: existing.entityId, duplicated: true });
       }
     }
-    const id = parsed.data.id ?? crypto.randomUUID();
+    const id = parsed.data.id ?? createUuid();
     const userId = access.session.user!.id!;
     const payload = {
       ...parsed.data,

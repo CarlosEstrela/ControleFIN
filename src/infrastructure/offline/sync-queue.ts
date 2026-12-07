@@ -1,8 +1,9 @@
 import { localDb, LocalBalanceSnapshot, LocalCategory, LocalTransaction, SyncQueueItem } from "@/infrastructure/offline/local-db";
+import { createUuid } from "@/lib/uuid";
 
 type NewOfflineTransaction = Omit<LocalTransaction, "version" | "updatedAt">;
 
-export async function saveOfflineTransaction(transaction: NewOfflineTransaction, operationId = crypto.randomUUID()) {
+export async function saveOfflineTransaction(transaction: NewOfflineTransaction, operationId = createUuid()) {
   const createdAt = new Date().toISOString();
   const queueItem: SyncQueueItem = {
     id: operationId,
@@ -42,7 +43,7 @@ export async function saveOfflineInstallments(input: {
   firstDueDate: string;
   categoryId?: string;
   creditCardId?: string;
-}, groupId = crypto.randomUUID(), operationId = crypto.randomUUID()) {
+}, groupId = createUuid(), operationId = createUuid()) {
   const baseAmount = Math.floor(input.totalAmount / input.totalInstallments);
   const remainder = input.totalAmount % input.totalInstallments;
   const firstDate = new Date(input.firstDueDate);
@@ -54,7 +55,7 @@ export async function saveOfflineInstallments(input: {
     dueDate.setUTCDate(Math.min(day, lastDay));
     const dueDateIso = dueDate.toISOString();
     return {
-      id: crypto.randomUUID(),
+      id: createUuid(),
       workspaceId: input.workspaceId,
       description: `${input.description} (${index + 1}/${input.totalInstallments})`,
       details: input.details,
@@ -138,7 +139,7 @@ export async function saveOfflineUpdate(
   baseVersion: number,
   patch: Partial<Omit<LocalTransaction, "categoryId" | "creditCardId">> & { categoryId?: string | null; creditCardId?: string | null },
 ) {
-  const operationId = crypto.randomUUID();
+  const operationId = createUuid();
   const createdAt = new Date().toISOString();
   const updated: LocalTransaction = {
     ...transaction,
@@ -171,7 +172,7 @@ export async function saveOfflineUpdate(
 }
 
 export async function saveOfflineDelete(transaction: LocalTransaction, baseVersion: number) {
-  const operationId = crypto.randomUUID();
+  const operationId = createUuid();
   const createdAt = new Date().toISOString();
   await localDb.transaction("rw", localDb.transactions, localDb.syncQueue, async () => {
     const queued = await localDb.syncQueue

@@ -18,6 +18,7 @@ import {
 import { localDb, LocalTransaction } from "@/infrastructure/offline/local-db";
 import { CurrencyInput, parseBRLToCents } from "@/components/currency-input";
 import { firstInstallmentDueDate } from "@/lib/card-invoices";
+import { createUuid } from "@/lib/uuid";
 
 type Workspace = { _id: string; name: string };
 type Category = { _id: string; name: string; type: "income" | "expense" | "investment" };
@@ -505,8 +506,8 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       return;
     }
     setSaving(true);
-    const id = crypto.randomUUID();
-    const operationId = crypto.randomUUID();
+    const id = createUuid();
+    const operationId = createUuid();
     const transactionDate = parsedDate.toISOString();
     const description = String(values.get("description") ?? "");
     const details = String(values.get("details") ?? "").trim() || undefined;
@@ -818,8 +819,8 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       return;
     }
     setInstallmentSaving(true);
-    const groupId = crypto.randomUUID();
-    const operationId = crypto.randomUUID();
+    const groupId = createUuid();
+    const operationId = createUuid();
     const firstDueDate = selectedCard
       ? firstInstallmentDueDate(selectedCard, purchaseDate)
       : manualFirstDueDate;
