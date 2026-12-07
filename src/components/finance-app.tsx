@@ -17,6 +17,7 @@ import {
 } from "@/infrastructure/offline/sync-queue";
 import { localDb, LocalTransaction } from "@/infrastructure/offline/local-db";
 import { CurrencyInput, parseBRLToCents } from "@/components/currency-input";
+import { firstInstallmentDueDate } from "@/lib/card-invoices";
 
 type Workspace = { _id: string; name: string };
 type Category = { _id: string; name: string; type: "income" | "expense" | "investment" };
@@ -74,6 +75,13 @@ function formatDate(value?: string) {
 function dateInputValue(value?: string) {
   if (!value) return "";
   return value.slice(0, 10);
+}
+
+function cardInstallmentDueDate(card: CreditCard | undefined, purchaseDate: string) {
+  if (!card || !/^\d{4}-\d{2}-\d{2}$/.test(purchaseDate)) return "";
+  const parsedDate = new Date(`${purchaseDate}T12:00:00.000Z`);
+  if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== purchaseDate) return "";
+  return firstInstallmentDueDate(card, parsedDate).toISOString().slice(0, 10);
 }
 
 function CardInvoiceEntry({
@@ -218,6 +226,24 @@ async function responseJson(response: Response) {
   return response.json().catch(() => ({})) as Promise<Record<string, unknown>>;
 }
 
+function responseErrorMessage(error: unknown, fallback: string) {
+  if (typeof error === "string") return error;
+  if (!error || typeof error !== "object") return fallback;
+
+  const validationError = error as { formErrors?: unknown; fieldErrors?: unknown };
+  const messages = Array.isArray(validationError.formErrors)
+    ? validationError.formErrors.filter((message): message is string => typeof message === "string")
+    : [];
+  if (validationError.fieldErrors && typeof validationError.fieldErrors === "object") {
+    for (const fieldMessages of Object.values(validationError.fieldErrors)) {
+      if (Array.isArray(fieldMessages)) {
+        messages.push(...fieldMessages.filter((message): message is string => typeof message === "string"));
+      }
+    }
+  }
+  return messages.length ? messages.join(" ") : fallback;
+}
+
 export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [workspaceId, setWorkspaceId] = useState("");
@@ -232,6 +258,9 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
   const [activeCreateForm, setActiveCreateForm] = useState<"transaction" | "installment" | "recurring" | "balance" | null>(null);
   const [transactionType, setTransactionType] = useState<"income" | "expense" | "investment">("expense");
   const [transactionCardId, setTransactionCardId] = useState("");
+  const [installmentCardId, setInstallmentCardId] = useState("");
+  const [installmentPurchaseDate, setInstallmentPurchaseDate] = useState("");
+  const [installmentFirstDueDate, setInstallmentFirstDueDate] = useState("");
   const [repeatTransaction, setRepeatTransaction] = useState(false);
   const [recurringType, setRecurringType] = useState<"income" | "expense" | "investment">("expense");
   const [editType, setEditType] = useState<Transaction["type"]>("expense");
@@ -458,15 +487,29 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
-    setSaving(true);
     setError("");
     setMessage("");
+    const amount = parseBRLToCents(values.get("amount"));
+    if (amount <= 0) {
+      setError("Informe um valor maior que zero.");
+      return;
+    }
+    const dateValue = values.get("date");
+    if (typeof dateValue !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) {
+      setError("Informe uma data válida.");
+      return;
+    }
+    const parsedDate = new Date(`${dateValue}T12:00:00.000Z`);
+    if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== dateValue) {
+      setError("Informe uma data válida.");
+      return;
+    }
+    setSaving(true);
     const id = crypto.randomUUID();
     const operationId = crypto.randomUUID();
-    const transactionDate = new Date(`${String(values.get("date"))}T12:00:00.000Z`).toISOString();
+    const transactionDate = parsedDate.toISOString();
     const description = String(values.get("description") ?? "");
     const details = String(values.get("details") ?? "").trim() || undefined;
-    const amount = parseBRLToCents(values.get("amount"));
     const type = String(values.get("type")) as Transaction["type"];
     const categoryId = String(values.get("categoryId") ?? "") || undefined;
     const creditCardId = String(values.get("creditCardId") ?? "") || undefined;
@@ -525,7 +568,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
           }),
         });
         const data = await responseJson(response);
-        if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível criar a recorrência");
+        if (!response.ok) throw new Error(responseErrorMessage(data.error, "Não foi possível criar a recorrência"));
         form.reset();
         setTransactionCardId("");
         setRepeatTransaction(false);
@@ -563,7 +606,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
         throw cause;
       }
       const data = await responseJson(response);
-      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível salvar o lançamento");
+      if (!response.ok) throw new Error(responseErrorMessage(data.error, "Não foi possível salvar o lançamento"));
       form.reset();
       setTransactionCardId("");
       setRepeatTransaction(false);
@@ -738,25 +781,58 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
     }
   }
 
+  function resetInstallmentForm() {
+    setInstallmentCardId("");
+    setInstallmentPurchaseDate("");
+    setInstallmentFirstDueDate("");
+  }
+
   async function createInstallments(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
     const values = new FormData(form);
-    setInstallmentSaving(true);
     setError("");
     setMessage("");
+    const purchaseDateValue = values.get("purchaseDate");
+    const firstDueDateValue = values.get("firstDueDate");
+    const creditCardId = String(values.get("creditCardId") ?? "") || undefined;
+    const purchaseDateText = typeof purchaseDateValue === "string" ? purchaseDateValue : "";
+    const firstDueDateText = typeof firstDueDateValue === "string" ? firstDueDateValue : "";
+    const purchaseDate = new Date(`${purchaseDateText}T12:00:00.000Z`);
+    const manualFirstDueDate = new Date(`${firstDueDateText}T12:00:00.000Z`);
+    const validDate = (value: string, date: Date) =>
+      /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+      !Number.isNaN(date.getTime()) &&
+      date.toISOString().slice(0, 10) === value;
+    if (!validDate(purchaseDateText, purchaseDate)) {
+      setError("Informe uma data de compra válida.");
+      return;
+    }
+    if (!creditCardId && !validDate(firstDueDateText, manualFirstDueDate)) {
+      setError("Informe uma data de vencimento válida para a primeira parcela.");
+      return;
+    }
+    const selectedCard = creditCards.find((card) => card._id === creditCardId);
+    if (creditCardId && !selectedCard) {
+      setError("O cartão selecionado não está disponível. Atualize a página e tente novamente.");
+      return;
+    }
+    setInstallmentSaving(true);
     const groupId = crypto.randomUUID();
     const operationId = crypto.randomUUID();
+    const firstDueDate = selectedCard
+      ? firstInstallmentDueDate(selectedCard, purchaseDate)
+      : manualFirstDueDate;
     const input = {
       workspaceId,
       description: String(values.get("description") ?? ""),
       details: String(values.get("details") ?? "").trim() || undefined,
       totalAmount: parseBRLToCents(values.get("totalAmount")),
       totalInstallments: Number(values.get("totalInstallments")),
-      purchaseDate: new Date(`${String(values.get("purchaseDate"))}T12:00:00.000Z`).toISOString(),
-      firstDueDate: new Date(`${String(values.get("firstDueDate"))}T12:00:00.000Z`).toISOString(),
+      purchaseDate: purchaseDate.toISOString(),
+      firstDueDate: firstDueDate.toISOString(),
       categoryId: String(values.get("categoryId") ?? "") || undefined,
-      creditCardId: String(values.get("creditCardId") ?? "") || undefined,
+      creditCardId,
     };
 
     async function queueLocally() {
@@ -767,6 +843,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       setOfflineMode(true);
       setMessage(`${saved.transactions.length} parcelas salvas neste dispositivo e aguardando sincronização.`);
       form.reset();
+      resetInstallmentForm();
       setActiveCreateForm(null);
     }
 
@@ -792,6 +869,7 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
       const data = await responseJson(response);
       if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Não foi possível gerar as parcelas");
       form.reset();
+      resetInstallmentForm();
       setActiveCreateForm(null);
       setMessage(`${String(data.installmentsCreated)} parcelas criadas.`);
       await loadFinance(workspaceId, month);
@@ -1122,22 +1200,37 @@ export function FinanceApp({ view }: { view: "dashboard" | "transactions" }) {
                   <section className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-5 sm:p-6">
                     <div className="flex items-center justify-between gap-3">
                       <h2 className="text-lg font-semibold">Criar compra parcelada</h2>
-                      <button type="button" onClick={() => setActiveCreateForm(null)} className="text-sm text-slate-400 hover:text-white">Fechar</button>
+                      <button type="button" onClick={() => { resetInstallmentForm(); setActiveCreateForm(null); }} className="text-sm text-slate-400 hover:text-white">Fechar</button>
                     </div>
                     <form onSubmit={createInstallments} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <input name="description" required minLength={2} placeholder="Descrição da compra" aria-label="Descrição da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <textarea name="details" maxLength={2000} placeholder="Detalhes adicionais (opcional)" aria-label="Detalhes adicionais da compra" className="min-h-20 rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm sm:col-span-2 lg:col-span-4" />
                     <CurrencyInput name="totalAmount" required placeholder="0,00" aria-label="Valor total em reais" />
                     <input name="totalInstallments" required type="number" min="2" max="120" step="1" placeholder="Número de parcelas" aria-label="Número de parcelas" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
-                    <input name="purchaseDate" required type="date" aria-label="Data da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
+                    <input name="purchaseDate" required type="date" value={installmentPurchaseDate} onChange={(event) => {
+                      const purchaseDate = event.currentTarget.value;
+                      setInstallmentPurchaseDate(purchaseDate);
+                      if (installmentCardId) {
+                        const card = creditCards.find((item) => item._id === installmentCardId);
+                        setInstallmentFirstDueDate(cardInstallmentDueDate(card, purchaseDate));
+                      }
+                    }} aria-label="Data da compra" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm" />
                     <select name="categoryId" aria-label="Categoria" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="">Sem categoria</option>
                       {categories.filter((category) => category.type === "expense").map((category) => <option key={category._id} value={category._id}>{category.name}</option>)}
                     </select>
-                    {creditCards.length > 0 && <select name="creditCardId" aria-label="Cartão de crédito" defaultValue="" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
+                    {creditCards.length > 0 && <select name="creditCardId" aria-label="Cartão de crédito" value={installmentCardId} onChange={(event) => {
+                      const cardId = event.currentTarget.value;
+                      setInstallmentCardId(cardId);
+                      const card = creditCards.find((item) => item._id === cardId);
+                      setInstallmentFirstDueDate(cardInstallmentDueDate(card, installmentPurchaseDate));
+                    }} className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm">
                       <option value="">Sem cartão de crédito</option>{creditCards.map((card) => <option key={card._id} value={card._id}>{card.name}</option>)}
                     </select>}
-                    <label className="grid gap-1 text-xs text-slate-400 sm:col-span-2">Vencimento da primeira parcela<input name="firstDueDate" required type="date" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white" /></label>
+                    <label className="grid gap-1 text-xs text-slate-400 sm:col-span-2">
+                      Vencimento da primeira parcela{installmentCardId ? " (automático pelo cartão)" : ""}
+                      <input name={installmentCardId ? undefined : "firstDueDate"} required={!installmentCardId} disabled={Boolean(installmentCardId)} value={installmentFirstDueDate} onChange={(event) => setInstallmentFirstDueDate(event.currentTarget.value)} type="date" className="rounded-lg border border-white/10 bg-slate-900 px-3 py-2.5 text-sm text-white disabled:opacity-70" />
+                    </label>
                     <button disabled={installmentSaving} className="rounded-lg border border-emerald-500/40 px-4 py-2.5 text-sm font-semibold text-emerald-300 hover:bg-emerald-500/10 disabled:opacity-60 lg:col-span-2">{installmentSaving ? "Gerando parcelas..." : "Gerar parcelas"}</button>
                     </form>
                   </section>

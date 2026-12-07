@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireWorkspace } from "@/lib/rbac";
 import { connectToDatabase } from "@/lib/mongodb";
+import { firstInstallmentDueDate } from "@/lib/card-invoices";
 import { Category, CreditCard, InstallmentGroup, Transaction } from "@/models/finance";
 import { AuditLog, SyncOperation } from "@/models/sync";
 
@@ -20,8 +21,8 @@ const schema = z.object({
   creditCardId: z.string().regex(/^[a-f\d]{24}$/i).optional(),
 });
 
-function installmentDate(firstDueDate: Date, index: number) {
-  const day = firstDueDate.getUTCDate();
+function installmentDate(firstDueDate: Date, index: number, dueDay?: number) {
+  const day = dueDay ?? firstDueDate.getUTCDate();
   const monthStart = new Date(Date.UTC(firstDueDate.getUTCFullYear(), firstDueDate.getUTCMonth() + index, 1));
   const lastDay = new Date(Date.UTC(monthStart.getUTCFullYear(), monthStart.getUTCMonth() + 1, 0)).getUTCDate();
   monthStart.setUTCDate(Math.min(day, lastDay));
@@ -59,6 +60,7 @@ export async function POST(request: Request) {
 
   const groupId = parsed.data.id ?? crypto.randomUUID();
   const userId = access.session.user!.id!;
+  let selectedCard: { closingDay: number; dueDay: number } | null = null;
   try {
     await connectToDatabase();
     if (parsed.data.operationId) {
@@ -73,19 +75,26 @@ export async function POST(request: Request) {
       const category = await Category.findOne({ _id: parsed.data.categoryId, workspaceId: parsed.data.workspaceId, type: "expense" }).lean();
       if (!category) return NextResponse.json({ error: "Categoria inválida para este workspace" }, { status: 400 });
     }
-    if (parsed.data.creditCardId && !(await CreditCard.exists({ _id: parsed.data.creditCardId, workspaceId: parsed.data.workspaceId, active: true }))) {
-      return NextResponse.json({ error: "Cartão de crédito inválido para este workspace" }, { status: 400 });
+    if (parsed.data.creditCardId) {
+      selectedCard = await CreditCard.findOne({
+        _id: parsed.data.creditCardId,
+        workspaceId: parsed.data.workspaceId,
+        active: true,
+      }).select({ closingDay: 1, dueDay: 1 }).lean();
+      if (!selectedCard) return NextResponse.json({ error: "Cartão de crédito inválido para este workspace" }, { status: 400 });
     }
   } catch (error) {
     console.error("Falha ao validar parcelamento:", error);
     return NextResponse.json({ error: "Erro ao validar os dados do parcelamento" }, { status: 500 });
   }
   const purchaseDate = new Date(parsed.data.purchaseDate);
-  const firstDueDate = new Date(parsed.data.firstDueDate);
+  const firstDueDate = selectedCard
+    ? firstInstallmentDueDate(selectedCard, purchaseDate)
+    : new Date(parsed.data.firstDueDate);
   const baseAmount = Math.floor(parsed.data.totalAmount / parsed.data.totalInstallments);
   const remainder = parsed.data.totalAmount % parsed.data.totalInstallments;
   const transactions = Array.from({ length: parsed.data.totalInstallments }, (_, index) => {
-    const dueDate = installmentDate(firstDueDate, index);
+    const dueDate = installmentDate(firstDueDate, index, selectedCard?.dueDay);
     const amount = baseAmount + (index < remainder ? 1 : 0);
     return {
       _id: crypto.randomUUID(),

@@ -22,6 +22,21 @@ export function invoiceCycle(card: { closingDay: number; dueDay: number }, year:
   return { periodStart, periodEnd, dueDate };
 }
 
+export function firstInstallmentDueDate(card: { closingDay: number; dueDay: number }, purchaseDate: Date) {
+  const purchaseDay = new Date(Date.UTC(
+    purchaseDate.getUTCFullYear(),
+    purchaseDate.getUTCMonth(),
+    purchaseDate.getUTCDate(),
+  ));
+  for (let offset = 0; offset <= 1; offset += 1) {
+    const cycle = invoiceCycle(card, purchaseDate.getUTCFullYear(), purchaseDate.getUTCMonth() + offset + 1);
+    if (purchaseDay >= cycle.periodStart && purchaseDay <= cycle.periodEnd) {
+      return cycle.dueDate;
+    }
+  }
+  throw new Error("NÃ£o foi possÃ­vel calcular o vencimento da fatura para a data da compra.");
+}
+
 export function isValidCardId(cardId: string) {
   return /^[a-f\d]{24}$/i.test(cardId);
 }
